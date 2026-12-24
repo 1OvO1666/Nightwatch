@@ -28,6 +28,8 @@ def test_headless_app_opens_a_1280x720_window_and_enters_the_field_on_enter() ->
 
         assert app.session.snapshot.phase is Phase.PLAYING
         assert app.session.snapshot.tick == 0
+        assert app.session.snapshot.wave == 1
+        assert len(app.session.snapshot.spawn_warnings) == 1
         app.draw()
 
         app.run(max_frames=2)

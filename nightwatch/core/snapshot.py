@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from .data import WAVE_COUNT
 from .geometry import Vec2
 
 
@@ -10,11 +11,18 @@ class Phase(Enum):
     TITLE = "title"
     PLAYING = "playing"
     PAUSED = "paused"
+    INTERMISSION = "intermission"
+    VICTORY = "victory"
+    DEFEAT = "defeat"
 
 
 class Role(Enum):
     GUARD = "guard"
     ENGINEER = "engineer"
+
+
+class EnemyKind(Enum):
+    CRAWLER = "crawler"
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +33,8 @@ class PlayerSnapshot:
     radius: float
     health: int
     max_health: int
+    attack_cooldown_ticks: int = 0
+    ready: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,8 +55,35 @@ class TurretSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class EnemySnapshot:
+    enemy_id: int
+    kind: EnemyKind
+    position: Vec2
+    radius: float
+    health: int
+    max_health: int
+    attack_cooldown_ticks: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SpawnWarning:
+    warning_id: int
+    position: Vec2
+    remaining_ticks: int
+    kind: EnemyKind
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectileSnapshot:
+    projectile_id: int
+    position: Vec2
+    direction: Vec2
+    remaining_distance: float
+
+
+@dataclass(frozen=True, slots=True)
 class GameSnapshot:
-    """Everything a renderer or test may observe about the current game."""
+    """Everything a renderer or test may observe, plus immutable scheduler state."""
 
     phase: Phase
     tick: int
@@ -55,6 +92,18 @@ class GameSnapshot:
     generator: GeneratorSnapshot
     scrap: int
     turrets: tuple[TurretSnapshot, ...] = ()
+    wave: int = 0
+    wave_count: int = WAVE_COUNT
+    enemies: tuple[EnemySnapshot, ...] = ()
+    projectiles: tuple[ProjectileSnapshot, ...] = ()
+    spawn_warnings: tuple[SpawnWarning, ...] = ()
+    pending_spawns: int = 0
+    spawn_timer_ticks: int = 0
+    next_spawn_index: int = 0
+    next_warning_id: int = 1
+    next_enemy_id: int = 1
+    next_projectile_id: int = 1
+    paused_from: Phase | None = None
 
     @property
     def players(self) -> tuple[PlayerSnapshot, PlayerSnapshot]:

@@ -12,13 +12,17 @@ import math
 import pygame
 
 from .core import (
+    EnemyKind,
+    EnemySnapshot,
     FIELD_HEIGHT,
     FIELD_WIDTH,
     GameSnapshot,
     GeneratorSnapshot,
     Phase,
     PlayerSnapshot,
+    ProjectileSnapshot,
     Role,
+    SpawnWarning,
     Vec2,
 )
 
@@ -36,8 +40,9 @@ class ControlHint:
 
 
 TITLE_CONTROLS = (
-    ControlHint("Enter", "开始守夜"),
+    ControlHint("Enter", "开始守夜 / 工程师脉冲与就绪"),
     ControlHint("W A S D", "守卫移动"),
+    ControlHint("空格", "守卫挥砍 / 整备时就绪"),
     ControlHint("方向键", "工程师移动"),
     ControlHint("P", "暂停 / 继续"),
     ControlHint("Esc", "暂停时返回标题"),
@@ -47,8 +52,14 @@ PAUSE_CONTROLS = (
     ControlHint("P", "继续守夜"),
     ControlHint("Esc", "返回标题"),
     ControlHint("W A S D", "守卫移动"),
+    ControlHint("空格", "守卫挥砍 / 整备时就绪"),
     ControlHint("方向键", "工程师移动"),
-    ControlHint("Enter", "在标题开始新局"),
+    ControlHint("Enter", "工程师脉冲与就绪"),
+)
+
+RESULT_CONTROLS = (
+    ControlHint("Enter", "开始新一局"),
+    ControlHint("Esc", "返回标题"),
 )
 
 # ---------------------------------------------------------------------------
@@ -81,6 +92,17 @@ ENGINEER_BODY = (234, 145, 45)
 ENGINEER_OUTLINE = (255, 222, 165)
 ENGINEER_INNER = (150, 82, 20)
 ENGINEER_LABEL = (255, 201, 122)
+
+CRAWLER_BODY = (176, 57, 90)
+CRAWLER_OUTLINE = (255, 148, 170)
+CRAWLER_INNER = (92, 24, 50)
+CRAWLER_BAR_FILL = (238, 92, 122)
+WARNING_COLOUR = (255, 120, 104)
+PROJECTILE_GLOW = (255, 190, 80)
+PROJECTILE_CORE = (255, 248, 210)
+READY_COLOUR = (132, 228, 170)
+NOT_READY_COLOUR = (180, 193, 214)
+DEFEAT_COLOUR = (255, 128, 128)
 
 GENERATOR_BODY = (213, 170, 61)
 GENERATOR_OUTLINE = (255, 228, 140)
@@ -204,7 +226,13 @@ class Renderer:
             self._draw_title()
             return
         self._draw_field(snapshot)
-        if snapshot.phase is Phase.PAUSED:
+        if snapshot.phase is Phase.INTERMISSION:
+            self._draw_intermission_overlay(snapshot)
+        elif snapshot.phase is Phase.VICTORY:
+            self._draw_result_overlay(snapshot, victory=True)
+        elif snapshot.phase is Phase.DEFEAT:
+            self._draw_result_overlay(snapshot, victory=False)
+        elif snapshot.phase is Phase.PAUSED:
             self._draw_pause_overlay()
 
     # -- text helpers ------------------------------------------------------
@@ -330,6 +358,12 @@ class Renderer:
     def _draw_field(self, snapshot: GameSnapshot) -> None:
         self.surface.blit(self._stage_background, (0, 0))
         self._draw_generator(snapshot.generator)
+        for warning in snapshot.spawn_warnings:
+            self._draw_spawn_warning(warning)
+        for enemy in snapshot.enemies:
+            self._draw_enemy(enemy)
+        for projectile in snapshot.projectiles:
+            self._draw_projectile(projectile)
         for player in snapshot.players:
             self._draw_player(player)
         self._draw_hud(snapshot)
@@ -437,6 +471,84 @@ class Renderer:
         right = (base_x - px * spread, base_y - py * spread)
         pygame.draw.polygon(self.surface, FACING_MARK, [tip, left, right])
 
+    def _draw_enemy(self, enemy: EnemySnapshot) -> None:
+        if enemy.kind is EnemyKind.CRAWLER:
+            self._draw_crawler(enemy)
+
+    def _draw_crawler(self, enemy: EnemySnapshot) -> None:
+        cx = round(enemy.position.x)
+        cy = round(enemy.position.y)
+        r = round(enemy.radius)
+
+        shadow = pygame.Rect(cx - r - 2, cy + round(r * 0.5), 2 * r + 4, round(r * 0.65))
+        pygame.draw.ellipse(self.surface, (5, 10, 21), shadow)
+
+        for angle in (30, 90, 150, 210, 270, 330):
+            radians = math.radians(angle)
+            start = (
+                cx + math.cos(radians) * r * 0.72,
+                cy + math.sin(radians) * r * 0.72,
+            )
+            end = (
+                cx + math.cos(radians) * (r + 6),
+                cy + math.sin(radians) * (r + 6),
+            )
+            pygame.draw.line(self.surface, CRAWLER_OUTLINE, start, end, width=2)
+
+        pygame.draw.circle(self.surface, CRAWLER_BODY, (cx, cy), r)
+        pygame.draw.circle(self.surface, CRAWLER_OUTLINE, (cx, cy), r, width=2)
+        pygame.draw.circle(self.surface, CRAWLER_INNER, (cx, cy), max(2, r // 2))
+        pygame.draw.circle(self.surface, CRAWLER_OUTLINE, (cx - 4, cy - 4), 2)
+        pygame.draw.circle(self.surface, CRAWLER_OUTLINE, (cx + 4, cy - 4), 2)
+
+        if enemy.health < enemy.max_health:
+            _health_bar(
+                self.surface,
+                cx - r - 6,
+                cy - r - 13,
+                2 * r + 12,
+                4,
+                enemy.health,
+                enemy.max_health,
+                CRAWLER_BAR_FILL,
+            )
+
+    def _draw_spawn_warning(self, warning: SpawnWarning) -> None:
+        x = min(max(warning.position.x, 24.0), FIELD_WIDTH - 24.0)
+        y = min(max(warning.position.y, 84.0), FIELD_HEIGHT - 28.0)
+        pulse = warning.remaining_ticks % 30
+        radius = 12 + round(6 * pulse / 30)
+        centre = (round(x), round(y))
+        pygame.draw.circle(self.surface, WARNING_COLOUR, centre, radius, width=2)
+        pygame.draw.circle(self.surface, WARNING_COLOUR, centre, 3)
+        pygame.draw.line(
+            self.surface,
+            WARNING_COLOUR,
+            (centre[0] - radius - 5, centre[1]),
+            (centre[0] + radius + 5, centre[1]),
+            width=1,
+        )
+        pygame.draw.line(
+            self.surface,
+            WARNING_COLOUR,
+            (centre[0], centre[1] - radius - 5),
+            (centre[0], centre[1] + radius + 5),
+            width=1,
+        )
+        self._text("!", 20, WARNING_COLOUR, (x, y), bold=True)
+        self._text("来袭", 14, WARNING_COLOUR, (x, y + 24), bold=True)
+
+    def _draw_projectile(self, projectile: ProjectileSnapshot) -> None:
+        cx = round(projectile.position.x)
+        cy = round(projectile.position.y)
+        tail = (
+            round(projectile.position.x - projectile.direction.x * 16),
+            round(projectile.position.y - projectile.direction.y * 16),
+        )
+        pygame.draw.line(self.surface, PROJECTILE_GLOW, tail, (cx, cy), width=3)
+        pygame.draw.circle(self.surface, PROJECTILE_GLOW, (cx, cy), 7)
+        pygame.draw.circle(self.surface, PROJECTILE_CORE, (cx, cy), 4)
+
     # -- HUD ---------------------------------------------------------------
 
     def _draw_hud(self, snapshot: GameSnapshot) -> None:
@@ -468,7 +580,20 @@ class Renderer:
             anchor="midleft",
         )
 
-        self._text(f"齿轮  {snapshot.scrap}", 22, ACCENT_GOLD, (640.0, centre_y), bold=True)
+        self._text(
+            f"波次  {snapshot.wave} / {snapshot.wave_count}",
+            21,
+            ACCENT_BLUE,
+            (590.0, centre_y),
+            bold=True,
+        )
+        self._text(
+            f"齿轮  {snapshot.scrap}",
+            22,
+            ACCENT_GOLD,
+            (760.0, centre_y),
+            bold=True,
+        )
 
         engineer_text = f"工程师  {snapshot.engineer.health} / {snapshot.engineer.max_health}"
         engineer_width = self._text_width(engineer_text, 20)
@@ -488,17 +613,71 @@ class Renderer:
 
     # -- pause -------------------------------------------------------------
 
+    def _draw_intermission_overlay(self, snapshot: GameSnapshot) -> None:
+        panel = pygame.Rect(340, 500, 600, 150)
+        self._draw_panel(panel)
+        self._text("整备期", 34, ACCENT_GOLD, (640.0, 524.0), bold=True)
+        self._text(
+            f"第 {snapshot.wave} 波已清空 · 无倒计时",
+            18,
+            MUTED_TEXT,
+            (640.0, 556.0),
+        )
+        guard_ready = snapshot.guard.ready
+        engineer_ready = snapshot.engineer.ready
+        self._text(
+            "守卫：已就绪" if guard_ready else "守卫：未就绪",
+            20,
+            READY_COLOUR if guard_ready else NOT_READY_COLOUR,
+            (390.0, 588.0),
+            anchor="midleft",
+            bold=True,
+        )
+        self._text(
+            "工程师：已就绪" if engineer_ready else "工程师：未就绪",
+            20,
+            READY_COLOUR if engineer_ready else NOT_READY_COLOUR,
+            (890.0, 588.0),
+            anchor="midright",
+            bold=True,
+        )
+        self._text(
+            "空格 / Enter 切换就绪；两人都就绪后立刻开始下一波",
+            17,
+            MUTED_TEXT,
+            (640.0, 626.0),
+        )
+
+    def _draw_result_overlay(self, snapshot: GameSnapshot, *, victory: bool) -> None:
+        width, height = WINDOW_SIZE
+        veil = pygame.Surface((width, height), pygame.SRCALPHA)
+        veil.fill((3, 7, 17, 188))
+        self.surface.blit(veil, (0, 0))
+
+        panel = pygame.Rect(360, 150, 560, 420)
+        self._draw_panel(panel)
+        if victory:
+            self._text("黎明", 64, TITLE_GOLD, (640.0, 214.0), bold=True)
+            self._text("守夜成功", 24, BODY_TEXT, (640.0, 276.0))
+            summary = f"第 {snapshot.wave_count} 波已清空 · 齿轮 {snapshot.scrap}"
+        else:
+            self._text("守夜失败", 56, DEFEAT_COLOUR, (640.0, 214.0), bold=True)
+            self._text("发电机已被摧毁", 24, BODY_TEXT, (640.0, 276.0))
+            summary = f"止步第 {snapshot.wave} 波 · 齿轮 {snapshot.scrap}"
+        self._text(summary, 20, MUTED_TEXT, (640.0, 316.0))
+        self._draw_control_rows(RESULT_CONTROLS, start_y=382.0, row_height=48.0)
+
     def _draw_pause_overlay(self) -> None:
         width, height = WINDOW_SIZE
         veil = pygame.Surface((width, height), pygame.SRCALPHA)
         veil.fill((3, 7, 17, 176))
         self.surface.blit(veil, (0, 0))
 
-        panel = pygame.Rect(380, 166, 520, 388)
+        panel = pygame.Rect(380, 150, 520, 420)
         self._draw_panel(panel)
-        self._text("已暂停", 56, TITLE_GOLD, (640.0, 216.0), bold=True)
-        self._text("规则模拟已冻结", 20, MUTED_TEXT, (640.0, 264.0))
-        self._draw_control_rows(PAUSE_CONTROLS, start_y=314.0, row_height=46.0)
+        self._text("已暂停", 56, TITLE_GOLD, (640.0, 200.0), bold=True)
+        self._text("规则模拟已冻结", 20, MUTED_TEXT, (640.0, 248.0))
+        self._draw_control_rows(PAUSE_CONTROLS, start_y=300.0, row_height=42.0)
 
         hint = pygame.Surface((width, height), pygame.SRCALPHA)
         pygame.draw.rect(hint, PANEL_GLOW, panel, width=1, border_radius=18)

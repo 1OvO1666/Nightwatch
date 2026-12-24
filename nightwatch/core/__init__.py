@@ -1,14 +1,33 @@
-from .events import GameEvent, GamePaused, GameResumed, GameStarted, ReturnedToTitle
+from .events import (
+    EnemyDefeated,
+    GameEvent,
+    GameLost,
+    GamePaused,
+    GameResumed,
+    GameStarted,
+    GameWon,
+    GuardSlashed,
+    IntermissionStarted,
+    PlayerReadyToggled,
+    PulseFired,
+    PulseHit,
+    ReturnedToTitle,
+    WaveStarted,
+)
 from .geometry import Vec2
 from .input import InputFrame, PlayerInput
 from .rules import FIXED_DT, FIXED_FPS, FIELD_HEIGHT, FIELD_WIDTH
 from .session import GameSession, StepResult
 from .snapshot import (
+    EnemyKind,
+    EnemySnapshot,
     GameSnapshot,
     GeneratorSnapshot,
     Phase,
     PlayerSnapshot,
+    ProjectileSnapshot,
     Role,
+    SpawnWarning,
     TurretSnapshot,
 )
 
@@ -17,20 +36,33 @@ __all__ = [
     "FIELD_WIDTH",
     "FIXED_DT",
     "FIXED_FPS",
+    "EnemyKind",
+    "EnemySnapshot",
+    "EnemyDefeated",
     "GameEvent",
+    "GameLost",
     "GamePaused",
     "GameResumed",
     "GameSession",
     "GameSnapshot",
     "GameStarted",
+    "GameWon",
     "GeneratorSnapshot",
+    "GuardSlashed",
+    "IntermissionStarted",
     "InputFrame",
     "Phase",
     "PlayerInput",
     "PlayerSnapshot",
+    "PlayerReadyToggled",
+    "ProjectileSnapshot",
+    "PulseFired",
+    "PulseHit",
     "ReturnedToTitle",
     "Role",
+    "SpawnWarning",
     "StepResult",
     "TurretSnapshot",
     "Vec2",
+    "WaveStarted",
 ]

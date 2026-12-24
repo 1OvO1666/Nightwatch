@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 
 from .events import GameEvent, GamePaused, GameResumed, GameStarted, ReturnedToTitle
 from .input import InputFrame
-from .rules import _advance_world, initial_snapshot
+from .rules import _advance_intermission, _advance_world, initial_snapshot
 from .snapshot import GameSnapshot, Phase
 
 
@@ -42,19 +42,38 @@ class GameSession:
             if frame.confirm_pressed:
                 snapshot = initial_snapshot(Phase.PLAYING)
                 events.append(GameStarted())
-        elif snapshot.phase is Phase.PLAYING:
+        elif snapshot.phase in (Phase.PLAYING, Phase.INTERMISSION):
             if frame.pause_pressed:
-                snapshot = replace(snapshot, phase=Phase.PAUSED)
+                snapshot = replace(
+                    snapshot,
+                    phase=Phase.PAUSED,
+                    paused_from=snapshot.phase,
+                )
                 events.append(GamePaused())
+            elif snapshot.phase is Phase.INTERMISSION:
+                snapshot, world_events = _advance_intermission(snapshot, frame)
+                events.extend(world_events)
             else:
-                snapshot = _advance_world(snapshot, frame)
+                snapshot, world_events = _advance_world(snapshot, frame)
+                events.extend(world_events)
         elif snapshot.phase is Phase.PAUSED:
             if frame.cancel_pressed:
                 snapshot = initial_snapshot()
                 events.append(ReturnedToTitle())
             elif frame.pause_pressed:
-                snapshot = replace(snapshot, phase=Phase.PLAYING)
+                snapshot = replace(
+                    snapshot,
+                    phase=snapshot.paused_from or Phase.PLAYING,
+                    paused_from=None,
+                )
                 events.append(GameResumed())
+        elif snapshot.phase in (Phase.VICTORY, Phase.DEFEAT):
+            if frame.confirm_pressed:
+                snapshot = initial_snapshot(Phase.PLAYING)
+                events.append(GameStarted())
+            elif frame.cancel_pressed:
+                snapshot = initial_snapshot()
+                events.append(ReturnedToTitle())
 
         self._snapshot = snapshot
         self._events = tuple(events)
