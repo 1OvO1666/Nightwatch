@@ -1,0 +1,505 @@
+"""Procedural Pygame presentation for Nightwatch.
+
+The renderer only reads immutable snapshots. It owns no rules and never
+changes session state; every visible shape is drawn with Pygame primitives.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+import pygame
+
+from .core import (
+    FIELD_HEIGHT,
+    FIELD_WIDTH,
+    GameSnapshot,
+    GeneratorSnapshot,
+    Phase,
+    PlayerSnapshot,
+    Role,
+    Vec2,
+)
+
+WINDOW_SIZE = (int(FIELD_WIDTH), int(FIELD_HEIGHT))
+
+GAME_TITLE = "守夜人 / Nightwatch"
+TITLE_SUBTITLE = "双人同屏 · 守住发电机，直到黎明"
+TITLE_TAGLINE = "两名玩家，共用一套键盘。"
+
+
+@dataclass(frozen=True, slots=True)
+class ControlHint:
+    keys: str
+    action: str
+
+
+TITLE_CONTROLS = (
+    ControlHint("Enter", "开始守夜"),
+    ControlHint("W A S D", "守卫移动"),
+    ControlHint("方向键", "工程师移动"),
+    ControlHint("P", "暂停 / 继续"),
+    ControlHint("Esc", "暂停时返回标题"),
+)
+
+PAUSE_CONTROLS = (
+    ControlHint("P", "继续守夜"),
+    ControlHint("Esc", "返回标题"),
+    ControlHint("W A S D", "守卫移动"),
+    ControlHint("方向键", "工程师移动"),
+    ControlHint("Enter", "在标题开始新局"),
+)
+
+# ---------------------------------------------------------------------------
+# Palette
+# ---------------------------------------------------------------------------
+
+NIGHT_TOP = (7, 11, 26)
+NIGHT_BOTTOM = (19, 29, 55)
+STAGE_BASE = (11, 18, 34)
+STAGE_GRID = (20, 32, 56)
+STAGE_EDGE = (44, 64, 104)
+PANEL_FILL = (13, 22, 42)
+PANEL_EDGE = (54, 79, 123)
+PANEL_GLOW = (78, 116, 176)
+BODY_TEXT = (232, 239, 250)
+MUTED_TEXT = (139, 158, 189)
+TITLE_GOLD = (246, 228, 166)
+ACCENT_GOLD = (237, 201, 107)
+ACCENT_BLUE = (130, 206, 255)
+KEY_PILL_FILL = (24, 38, 65)
+KEY_PILL_EDGE = (73, 102, 148)
+KEY_TEXT = (234, 244, 255)
+
+GUARD_BODY = (44, 137, 204)
+GUARD_OUTLINE = (166, 226, 255)
+GUARD_INNER = (21, 77, 128)
+GUARD_LABEL = (155, 220, 255)
+
+ENGINEER_BODY = (234, 145, 45)
+ENGINEER_OUTLINE = (255, 222, 165)
+ENGINEER_INNER = (150, 82, 20)
+ENGINEER_LABEL = (255, 201, 122)
+
+GENERATOR_BODY = (213, 170, 61)
+GENERATOR_OUTLINE = (255, 228, 140)
+GENERATOR_INNER = (24, 33, 55)
+GENERATOR_LABEL = (250, 226, 145)
+GENERATOR_BAR_BACK = (17, 27, 47)
+GENERATOR_BAR_FILL = (231, 194, 88)
+
+FACING_MARK = (252, 246, 228)
+
+HUD_FILL = (7, 12, 26, 208)
+HUD_EDGE = (38, 58, 93)
+
+_TAU = math.tau
+
+
+# ---------------------------------------------------------------------------
+# Fonts
+# ---------------------------------------------------------------------------
+
+_FONT_CANDIDATES = (
+    "microsoftyaheiui",
+    "microsoftyahei",
+    "notosanssc",
+    "simhei",
+    "dengxian",
+    "notosanscjksc",
+    "sourcehansanssc",
+    "wenquanyizenhei",
+    "wenquanyimicrohei",
+    "pingfangsc",
+    "droidsansfallback",
+    "arialunicode",
+)
+
+
+class _Fonts:
+    def __init__(self) -> None:
+        if not pygame.font.get_init():
+            pygame.font.init()
+        self._paths: dict[bool, str | None] = {}
+        self._fonts: dict[tuple[int, bool], pygame.font.Font] = {}
+
+    def _path(self, bold: bool) -> str | None:
+        if bold not in self._paths:
+            path = None
+            for name in _FONT_CANDIDATES:
+                path = pygame.font.match_font(name, bold=bold)
+                if path:
+                    break
+            self._paths[bold] = path
+        return self._paths[bold]
+
+    def get(self, size: int, bold: bool = False) -> pygame.font.Font:
+        key = (size, bold)
+        font = self._fonts.get(key)
+        if font is None:
+            path = self._path(bold)
+            font = pygame.font.Font(path, size)
+            font.set_bold(bold and path is None)
+            self._fonts[key] = font
+        return font
+
+
+# ---------------------------------------------------------------------------
+# Geometry helpers
+# ---------------------------------------------------------------------------
+
+
+def _gear_points(cx: float, cy: float, outer: float, teeth: int = 12) -> list[tuple[float, float]]:
+    inner = outer * 0.80
+    points: list[tuple[float, float]] = []
+    for index in range(teeth * 2):
+        angle = index * math.pi / teeth
+        radius = outer if index % 2 == 0 else inner
+        points.append((cx + math.cos(angle) * radius, cy + math.sin(angle) * radius))
+    return points
+
+
+def _diamond_points(cx: float, cy: float, radius: float) -> list[tuple[float, float]]:
+    return [(cx, cy - radius), (cx + radius, cy), (cx, cy + radius), (cx - radius, cy)]
+
+
+def _health_bar(
+    surface: pygame.Surface,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    health: int,
+    max_health: int,
+    fill_colour: tuple[int, int, int],
+) -> None:
+    rect = pygame.Rect(round(x), round(y), round(width), round(height))
+    pygame.draw.rect(surface, GENERATOR_BAR_BACK, rect, border_radius=max(2, rect.height // 2))
+    ratio = 0.0 if max_health <= 0 else max(0.0, min(1.0, health / max_health))
+    filled_width = round(rect.width * ratio)
+    if filled_width > 0:
+        filled = pygame.Rect(rect.x, rect.y, filled_width, rect.height)
+        pygame.draw.rect(surface, fill_colour, filled, border_radius=max(2, rect.height // 2))
+
+
+# ---------------------------------------------------------------------------
+# Renderer
+# ---------------------------------------------------------------------------
+
+
+class Renderer:
+    """Draws one immutable snapshot to the supplied Pygame surface."""
+
+    def __init__(self, surface: pygame.Surface) -> None:
+        self.surface = surface
+        self._fonts = _Fonts()
+        self._title_background = self._build_title_background()
+        self._stage_background = self._build_stage_background()
+
+    # -- public API --------------------------------------------------------
+
+    def draw(self, snapshot: GameSnapshot) -> None:
+        if snapshot.phase is Phase.TITLE:
+            self._draw_title()
+            return
+        self._draw_field(snapshot)
+        if snapshot.phase is Phase.PAUSED:
+            self._draw_pause_overlay()
+
+    # -- text helpers ------------------------------------------------------
+
+    def _font(self, size: int, bold: bool = False) -> pygame.font.Font:
+        return self._fonts.get(size, bold)
+
+    def _text(
+        self,
+        text: str,
+        size: int,
+        colour: tuple[int, int, int],
+        position: tuple[float, float],
+        *,
+        anchor: str = "center",
+        bold: bool = False,
+    ) -> pygame.Rect:
+        image = self._font(size, bold).render(text, True, colour)
+        rect = image.get_rect(**{anchor: (round(position[0]), round(position[1]))})
+        self.surface.blit(image, rect)
+        return rect
+
+    def _text_width(self, text: str, size: int, bold: bool = False) -> int:
+        return self._font(size, bold).size(text)[0]
+
+    # -- static backgrounds ------------------------------------------------
+
+    def _build_title_background(self) -> pygame.Surface:
+        width, height = WINDOW_SIZE
+        background = pygame.Surface((width, height))
+        for y in range(height):
+            ratio = y / max(1, height - 1)
+            colour = tuple(
+                round(NIGHT_TOP[i] + (NIGHT_BOTTOM[i] - NIGHT_TOP[i]) * ratio) for i in range(3)
+            )
+            pygame.draw.line(background, colour, (0, y), (width, y))
+
+        moon_x, moon_y = 1112, 120
+        for index in range(120):
+            x = (index * 197 + 71) % width
+            y = (index * 89 + 17) % int(height * 0.7)
+            if math.hypot(x - moon_x, y - moon_y) < 112:
+                continue
+            brightness = 112 + (index * 37) % 120
+            colour = (brightness, brightness, min(255, brightness + 28))
+            radius = 2 if index % 19 == 0 else 1
+            pygame.draw.circle(background, colour, (x, y), radius)
+
+        halo = pygame.Surface((width, height), pygame.SRCALPHA)
+        for radius, alpha in ((132, 14), (111, 22), (93, 32)):
+            pygame.draw.circle(halo, (244, 230, 170, alpha), (moon_x, moon_y), radius)
+        background.blit(halo, (0, 0))
+        pygame.draw.circle(background, (232, 218, 164), (moon_x, moon_y), 62)
+        pygame.draw.circle(background, (249, 239, 196), (moon_x - 16, moon_y - 14), 50)
+
+        return background
+
+    def _build_stage_background(self) -> pygame.Surface:
+        width, height = WINDOW_SIZE
+        background = pygame.Surface((width, height))
+        background.fill(STAGE_BASE)
+
+        for x in range(0, width + 1, 80):
+            pygame.draw.line(background, STAGE_GRID, (x, 0), (x, height))
+        for y in range(0, height + 1, 80):
+            pygame.draw.line(background, STAGE_GRID, (0, y), (width, y))
+
+        glow = pygame.Surface((width, height), pygame.SRCALPHA)
+        for radius, alpha in ((330, 10), (250, 14), (180, 18), (120, 20)):
+            pygame.draw.circle(glow, (232, 193, 92, alpha), (640, 360), radius)
+        background.blit(glow, (0, 0))
+
+        pygame.draw.rect(background, STAGE_EDGE, (0, 0, width, height), width=2)
+        return background
+
+    # -- title -------------------------------------------------------------
+
+    def _draw_title(self) -> None:
+        self.surface.blit(self._title_background, (0, 0))
+
+        self._draw_player_shape(Role.GUARD, Vec2(178.0, 432.0), Vec2(1.0, 0.0), 34.0)
+        self._text("守卫", 22, GUARD_LABEL, (178.0, 486.0), anchor="midtop", bold=True)
+        self._draw_player_shape(Role.ENGINEER, Vec2(1102.0, 432.0), Vec2(-1.0, 0.0), 34.0)
+        self._text("工程师", 22, ENGINEER_LABEL, (1102.0, 486.0), anchor="midtop", bold=True)
+
+        self._text(GAME_TITLE, 84, TITLE_GOLD, (640.0, 120.0), bold=True)
+        self._text(TITLE_SUBTITLE, 26, BODY_TEXT, (640.0, 193.0))
+
+        panel = pygame.Rect(350, 236, 580, 382)
+        self._draw_panel(panel)
+
+        self._text("当前已实现的操作", 22, ACCENT_GOLD, (640.0, 268.0), bold=True)
+        self._draw_control_rows(TITLE_CONTROLS, start_y=320.0, row_height=46.0)
+        self._text(TITLE_TAGLINE, 18, MUTED_TEXT, (640.0, 578.0))
+
+    def _draw_panel(self, rect: pygame.Rect) -> None:
+        shadow = pygame.Rect(rect.x + 6, rect.y + 8, rect.width, rect.height)
+        shadow_surface = pygame.Surface(shadow.size, pygame.SRCALPHA)
+        shadow_surface.fill((0, 0, 0, 90))
+        self.surface.blit(shadow_surface, shadow.topleft)
+        pygame.draw.rect(self.surface, PANEL_FILL, rect, border_radius=18)
+        pygame.draw.rect(self.surface, PANEL_EDGE, rect, width=2, border_radius=18)
+
+    def _draw_control_rows(
+        self,
+        controls: tuple[ControlHint, ...],
+        *,
+        start_y: float,
+        row_height: float,
+    ) -> None:
+        for index, hint in enumerate(controls):
+            y = round(start_y + index * row_height)
+            key_colour = ACCENT_BLUE if index == 0 else KEY_TEXT
+            key_image = self._font(19, True).render(hint.keys, True, key_colour)
+            pill = key_image.get_rect(midright=(602, y)).inflate(24, 10)
+            pygame.draw.rect(self.surface, KEY_PILL_FILL, pill, border_radius=8)
+            pygame.draw.rect(self.surface, KEY_PILL_EDGE, pill, width=1, border_radius=8)
+            self.surface.blit(key_image, key_image.get_rect(center=pill.center))
+            self._text(hint.action, 22, BODY_TEXT, (636.0, y), anchor="midleft")
+
+    # -- field -------------------------------------------------------------
+
+    def _draw_field(self, snapshot: GameSnapshot) -> None:
+        self.surface.blit(self._stage_background, (0, 0))
+        self._draw_generator(snapshot.generator)
+        for player in snapshot.players:
+            self._draw_player(player)
+        self._draw_hud(snapshot)
+
+    def _draw_generator(self, generator: GeneratorSnapshot) -> None:
+        cx = round(generator.position.x)
+        cy = round(generator.position.y)
+
+        pygame.draw.polygon(
+            self.surface,
+            GENERATOR_BODY,
+            _gear_points(cx, cy, generator.radius),
+        )
+        pygame.draw.polygon(
+            self.surface,
+            GENERATOR_OUTLINE,
+            _gear_points(cx, cy, generator.radius),
+            width=2,
+        )
+        pygame.draw.circle(self.surface, GENERATOR_INNER, (cx, cy), round(generator.radius * 0.62))
+        pygame.draw.circle(
+            self.surface,
+            GENERATOR_OUTLINE,
+            (cx, cy),
+            round(generator.radius * 0.62),
+            width=2,
+        )
+
+        scale = generator.radius / 46.0
+        bolt = [
+            (-4, -22),
+            (10, -22),
+            (2, -5),
+            (13, -5),
+            (-9, 25),
+            (-2, 3),
+            (-13, 3),
+        ]
+        pygame.draw.polygon(
+            self.surface,
+            GENERATOR_LABEL,
+            [(cx + x * scale, cy + y * scale) for x, y in bolt],
+        )
+
+        self._text("发电机", 20, GENERATOR_LABEL, (cx, cy + generator.radius + 20), bold=True)
+        _health_bar(
+            self.surface,
+            cx - 90,
+            cy + generator.radius + 46,
+            180,
+            9,
+            generator.health,
+            generator.max_health,
+            GENERATOR_BAR_FILL,
+        )
+
+    def _draw_player(self, player: PlayerSnapshot) -> None:
+        self._draw_player_shape(player.role, player.position, player.facing, player.radius)
+        label = "守卫" if player.role is Role.GUARD else "工程师"
+        colour = GUARD_LABEL if player.role is Role.GUARD else ENGINEER_LABEL
+        self._text(
+            label,
+            16,
+            colour,
+            (player.position.x, player.position.y + player.radius + 15),
+            anchor="midtop",
+            bold=True,
+        )
+
+    def _draw_player_shape(self, role: Role, center: Vec2, facing: Vec2, radius: float) -> None:
+        cx = round(center.x)
+        cy = round(center.y)
+        r = round(radius)
+
+        shadow = pygame.Rect(cx - r - 2, cy + round(r * 0.5), 2 * r + 4, round(r * 0.65))
+        pygame.draw.ellipse(self.surface, (5, 10, 21), shadow)
+
+        if role is Role.GUARD:
+            pygame.draw.circle(self.surface, GUARD_BODY, (cx, cy), r)
+            pygame.draw.circle(self.surface, GUARD_OUTLINE, (cx, cy), r, width=max(2, r // 5))
+            pygame.draw.circle(self.surface, GUARD_INNER, (cx, cy), max(2, round(r * 0.45)))
+        else:
+            pygame.draw.polygon(self.surface, ENGINEER_BODY, _diamond_points(cx, cy, r))
+            pygame.draw.polygon(
+                self.surface,
+                ENGINEER_OUTLINE,
+                _diamond_points(cx, cy, r),
+                width=max(2, r // 6),
+            )
+            pygame.draw.polygon(
+                self.surface,
+                ENGINEER_INNER,
+                _diamond_points(cx, cy, r * 0.48),
+            )
+
+        fx, fy = facing.x, facing.y
+        if fx == 0.0 and fy == 0.0:
+            fx, fy = 0.0, 1.0
+        px, py = -fy, fx
+        tip = (cx + fx * (r + 10), cy + fy * (r + 10))
+        base_x = cx + fx * (r * 0.42)
+        base_y = cy + fy * (r * 0.42)
+        spread = r * 0.60
+        left = (base_x + px * spread, base_y + py * spread)
+        right = (base_x - px * spread, base_y - py * spread)
+        pygame.draw.polygon(self.surface, FACING_MARK, [tip, left, right])
+
+    # -- HUD ---------------------------------------------------------------
+
+    def _draw_hud(self, snapshot: GameSnapshot) -> None:
+        width, _ = WINDOW_SIZE
+        hud = pygame.Surface((width, 64), pygame.SRCALPHA)
+        hud.fill(HUD_FILL)
+        self.surface.blit(hud, (0, 0))
+        pygame.draw.line(self.surface, HUD_EDGE, (0, 64), (width, 64))
+
+        centre_y = 32
+
+        pygame.draw.circle(self.surface, GUARD_BODY, (30, centre_y), 9)
+        pygame.draw.circle(self.surface, GUARD_OUTLINE, (30, centre_y), 9, width=2)
+        self._text(
+            f"守卫  {snapshot.guard.health} / {snapshot.guard.max_health}",
+            20,
+            BODY_TEXT,
+            (50.0, centre_y),
+            anchor="midleft",
+        )
+
+        pygame.draw.polygon(self.surface, GENERATOR_BODY, _gear_points(276, centre_y, 12, 10))
+        pygame.draw.circle(self.surface, GENERATOR_INNER, (276, centre_y), 5)
+        self._text(
+            f"发电机  {snapshot.generator.health} / {snapshot.generator.max_health}",
+            20,
+            GENERATOR_LABEL,
+            (296.0, centre_y),
+            anchor="midleft",
+        )
+
+        self._text(f"齿轮  {snapshot.scrap}", 22, ACCENT_GOLD, (640.0, centre_y), bold=True)
+
+        engineer_text = f"工程师  {snapshot.engineer.health} / {snapshot.engineer.max_health}"
+        engineer_width = self._text_width(engineer_text, 20)
+        icon_x = width - 24 - engineer_width - 18
+        pygame.draw.polygon(
+            self.surface, ENGINEER_BODY, _diamond_points(icon_x, centre_y, 9)
+        )
+        pygame.draw.polygon(
+            self.surface,
+            ENGINEER_OUTLINE,
+            _diamond_points(icon_x, centre_y, 9),
+            width=2,
+        )
+        self._text(engineer_text, 20, BODY_TEXT, (width - 24.0, centre_y), anchor="midright")
+
+        self._text("P 暂停", 18, MUTED_TEXT, (width - 24.0, 696.0), anchor="midright")
+
+    # -- pause -------------------------------------------------------------
+
+    def _draw_pause_overlay(self) -> None:
+        width, height = WINDOW_SIZE
+        veil = pygame.Surface((width, height), pygame.SRCALPHA)
+        veil.fill((3, 7, 17, 176))
+        self.surface.blit(veil, (0, 0))
+
+        panel = pygame.Rect(380, 166, 520, 388)
+        self._draw_panel(panel)
+        self._text("已暂停", 56, TITLE_GOLD, (640.0, 216.0), bold=True)
+        self._text("规则模拟已冻结", 20, MUTED_TEXT, (640.0, 264.0))
+        self._draw_control_rows(PAUSE_CONTROLS, start_y=314.0, row_height=46.0)
+
+        hint = pygame.Surface((width, height), pygame.SRCALPHA)
+        pygame.draw.rect(hint, PANEL_GLOW, panel, width=1, border_radius=18)
+        self.surface.blit(hint, (0, 0))

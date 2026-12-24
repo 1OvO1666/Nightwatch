@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from .events import GameEvent, GamePaused, GameResumed, GameStarted, ReturnedToTitle
+from .input import InputFrame
+from .rules import _advance_world, initial_snapshot
+from .snapshot import GameSnapshot, Phase
+
+
+@dataclass(frozen=True, slots=True)
+class StepResult:
+    """The immutable outcome of advancing the session by one fixed step."""
+
+    snapshot: GameSnapshot
+    events: tuple[GameEvent, ...]
+
+
+class GameSession:
+    """The single entry point for observing and advancing the game rules."""
+
+    def __init__(self) -> None:
+        self._snapshot = initial_snapshot()
+        self._events: tuple[GameEvent, ...] = ()
+
+    @property
+    def snapshot(self) -> GameSnapshot:
+        return self._snapshot
+
+    @property
+    def events(self) -> tuple[GameEvent, ...]:
+        return self._events
+
+    def step(self, frame: InputFrame | None = None) -> StepResult:
+        if frame is None:
+            frame = InputFrame()
+
+        events: list[GameEvent] = []
+        snapshot = self._snapshot
+
+        if snapshot.phase is Phase.TITLE:
+            if frame.confirm_pressed:
+                snapshot = initial_snapshot(Phase.PLAYING)
+                events.append(GameStarted())
+        elif snapshot.phase is Phase.PLAYING:
+            if frame.pause_pressed:
+                snapshot = replace(snapshot, phase=Phase.PAUSED)
+                events.append(GamePaused())
+            else:
+                snapshot = _advance_world(snapshot, frame)
+        elif snapshot.phase is Phase.PAUSED:
+            if frame.cancel_pressed:
+                snapshot = initial_snapshot()
+                events.append(ReturnedToTitle())
+            elif frame.pause_pressed:
+                snapshot = replace(snapshot, phase=Phase.PLAYING)
+                events.append(GameResumed())
+
+        self._snapshot = snapshot
+        self._events = tuple(events)
+        return StepResult(snapshot=snapshot, events=self._events)

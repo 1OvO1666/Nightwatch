@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nightwatch"
+version = "0.1.0"
+description = "守夜人 / Nightwatch — a two-player, single-keyboard survival game."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = ["pygame-ce==2.5.8"]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2,<10"]
+
+[tool.setuptools.packages.find]
+include = ["nightwatch*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
