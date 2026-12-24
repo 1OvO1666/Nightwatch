@@ -4,6 +4,7 @@ import pygame
 
 from nightwatch.core import (
     EnemyKind,
+    EnemyMode,
     EnemySnapshot,
     GameSession,
     InputFrame,
@@ -30,7 +31,16 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert WINDOW_SIZE == (1280, 720)
 
     controls = {hint.keys: hint.action for hint in TITLE_CONTROLS}
-    assert set(controls) == {"Enter", "W A S D", "空格", "方向键", "P", "Esc"}
+    assert set(controls) == {
+        "Enter",
+        "W A S D",
+        "空格",
+        "方向键",
+        "Shift",
+        "E",
+        "P",
+        "Esc",
+    }
     assert "开始" in controls["Enter"]
     assert "工程师" in controls["Enter"]
     assert "就绪" in controls["Enter"]
@@ -38,6 +48,8 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert "挥砍" in controls["空格"]
     assert "就绪" in controls["空格"]
     assert "工程师" in controls["方向键"]
+    assert "举盾" in controls["Shift"]
+    assert "救援" in controls["E"]
     assert "暂停" in controls["P"]
     assert "标题" in controls["Esc"]
 
@@ -46,6 +58,8 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert "P" in pause_controls
     assert "Esc" in pause_controls
     assert "空格" in pause_controls
+    assert "Shift" in pause_controls
+    assert "E" in pause_controls
     assert "继续" in pause_controls["P"]
     assert "标题" in pause_controls["Esc"]
 
@@ -123,7 +137,7 @@ def test_renderer_draws_combatants_warnings_hud_intermission_readiness_and_resul
         base,
         phase=Phase.INTERMISSION,
         spawn_warnings=(),
-        pending_spawns=0,
+        spawn_queue=(),
     )
     renderer.draw(intermission)
     intermission_frame = frame_bytes(surface)
@@ -154,3 +168,93 @@ def test_renderer_draws_combatants_warnings_hud_intermission_readiness_and_resul
     )
     renderer.draw(defeat)
     assert frame_bytes(surface) != victory_frame
+
+
+def test_renderer_draws_charger_telegraphs_shield_downed_and_invulnerable_states() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(session.snapshot, spawn_warnings=())
+
+    renderer.draw(base)
+    base_frame = frame_bytes(surface)
+
+    charger = EnemySnapshot(
+        enemy_id=1,
+        kind=EnemyKind.CHARGER,
+        position=Vec2(500.0, 360.0),
+        radius=18.0,
+        health=110,
+        max_health=110,
+        mode=EnemyMode.CHARGING,
+        charge_ticks_remaining=20,
+        dash_direction=Vec2(1.0, 0.0),
+    )
+    renderer.draw(replace(base, enemies=(charger,)))
+    charging_frame = frame_bytes(surface)
+    assert charging_frame != base_frame
+
+    renderer.draw(
+        replace(
+            base,
+            enemies=(
+                replace(
+                    charger,
+                    mode=EnemyMode.DASHING,
+                    charge_ticks_remaining=0,
+                    dash_remaining_distance=400.0,
+                ),
+            ),
+        )
+    )
+    dashing_frame = frame_bytes(surface)
+    assert dashing_frame != charging_frame
+
+    renderer.draw(
+        replace(
+            base,
+            enemies=(
+                replace(
+                    charger,
+                    mode=EnemyMode.STUNNED,
+                    charge_ticks_remaining=0,
+                ),
+            ),
+        )
+    )
+    assert frame_bytes(surface) != dashing_frame
+
+    renderer.draw(
+        replace(
+            base,
+            guard=replace(
+                base.guard,
+                shield_active=True,
+                shield_remaining_ticks=100,
+            ),
+        )
+    )
+    assert frame_bytes(surface) != base_frame
+
+    renderer.draw(
+        replace(
+            base,
+            guard=replace(
+                base.guard,
+                health=0,
+                downed=True,
+                downed_remaining_ticks=200,
+                revive_progress_ticks=45,
+            ),
+        )
+    )
+    assert frame_bytes(surface) != base_frame
+
+    renderer.draw(
+        replace(
+            base,
+            engineer=replace(base.engineer, invulnerable_ticks=90),
+        )
+    )
+    assert frame_bytes(surface) != base_frame

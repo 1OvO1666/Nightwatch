@@ -13,6 +13,7 @@ import pygame
 
 from .core import (
     EnemyKind,
+    EnemyMode,
     EnemySnapshot,
     FIELD_HEIGHT,
     FIELD_WIDTH,
@@ -24,6 +25,13 @@ from .core import (
     Role,
     SpawnWarning,
     Vec2,
+)
+from .core.data import (
+    CHARGER_CHARGE_TICKS,
+    DOWNED_DURATION_TICKS,
+    GUARD_SHIELD_COOLDOWN_TICKS,
+    GUARD_SHIELD_DURATION_TICKS,
+    REVIVE_TICKS,
 )
 
 WINDOW_SIZE = (int(FIELD_WIDTH), int(FIELD_HEIGHT))
@@ -44,6 +52,8 @@ TITLE_CONTROLS = (
     ControlHint("W A S D", "守卫移动"),
     ControlHint("空格", "守卫挥砍 / 整备时就绪"),
     ControlHint("方向键", "工程师移动"),
+    ControlHint("Shift", "守卫举盾（正面格挡）"),
+    ControlHint("E", "靠近倒地队友按住救援"),
     ControlHint("P", "暂停 / 继续"),
     ControlHint("Esc", "暂停时返回标题"),
 )
@@ -54,6 +64,8 @@ PAUSE_CONTROLS = (
     ControlHint("W A S D", "守卫移动"),
     ControlHint("空格", "守卫挥砍 / 整备时就绪"),
     ControlHint("方向键", "工程师移动"),
+    ControlHint("Shift", "守卫举盾（正面格挡）"),
+    ControlHint("E", "靠近倒地队友按住救援"),
     ControlHint("Enter", "工程师脉冲与就绪"),
 )
 
@@ -98,6 +110,18 @@ CRAWLER_OUTLINE = (255, 148, 170)
 CRAWLER_INNER = (92, 24, 50)
 CRAWLER_BAR_FILL = (238, 92, 122)
 WARNING_COLOUR = (255, 120, 104)
+CHARGER_BODY = (124, 74, 190)
+CHARGER_OUTLINE = (205, 160, 255)
+CHARGER_INNER = (63, 32, 108)
+CHARGER_BAR_FILL = (190, 120, 255)
+CHARGER_TELEGRAPH = (255, 214, 110)
+CHARGER_DASH = (255, 160, 255)
+SHIELD_ARC = (140, 220, 255)
+SHIELD_BAR_FILL = (110, 200, 255)
+DOWNED_BODY = (92, 102, 122)
+DOWNED_OUTLINE = (164, 174, 194)
+REVIVE_BAR_FILL = (120, 230, 170)
+INVULNERABLE_RING = (255, 245, 200)
 PROJECTILE_GLOW = (255, 190, 80)
 PROJECTILE_CORE = (255, 248, 210)
 READY_COLOUR = (132, 228, 170)
@@ -321,12 +345,12 @@ class Renderer:
         self._text(GAME_TITLE, 84, TITLE_GOLD, (640.0, 120.0), bold=True)
         self._text(TITLE_SUBTITLE, 26, BODY_TEXT, (640.0, 193.0))
 
-        panel = pygame.Rect(350, 236, 580, 382)
+        panel = pygame.Rect(350, 236, 580, 430)
         self._draw_panel(panel)
 
         self._text("当前已实现的操作", 22, ACCENT_GOLD, (640.0, 268.0), bold=True)
-        self._draw_control_rows(TITLE_CONTROLS, start_y=320.0, row_height=46.0)
-        self._text(TITLE_TAGLINE, 18, MUTED_TEXT, (640.0, 578.0))
+        self._draw_control_rows(TITLE_CONTROLS, start_y=310.0, row_height=38.0)
+        self._text(TITLE_TAGLINE, 18, MUTED_TEXT, (640.0, 606.0))
 
     def _draw_panel(self, rect: pygame.Rect) -> None:
         shadow = pygame.Rect(rect.x + 6, rect.y + 8, rect.width, rect.height)
@@ -421,7 +445,31 @@ class Renderer:
         )
 
     def _draw_player(self, player: PlayerSnapshot) -> None:
+        if player.downed:
+            self._draw_downed_player(player)
+            return
         self._draw_player_shape(player.role, player.position, player.facing, player.radius)
+        if player.shield_active:
+            self._draw_shield(player)
+        elif player.shield_cooldown_ticks > 0:
+            _health_bar(
+                self.surface,
+                player.position.x - player.radius - 8,
+                player.position.y - player.radius - 16,
+                2 * player.radius + 16,
+                3,
+                GUARD_SHIELD_COOLDOWN_TICKS - player.shield_cooldown_ticks,
+                GUARD_SHIELD_COOLDOWN_TICKS,
+                MUTED_TEXT,
+            )
+        if player.invulnerable_ticks > 0:
+            pygame.draw.circle(
+                self.surface,
+                INVULNERABLE_RING,
+                (round(player.position.x), round(player.position.y)),
+                round(player.radius + 7),
+                width=2,
+            )
         label = "守卫" if player.role is Role.GUARD else "工程师"
         colour = GUARD_LABEL if player.role is Role.GUARD else ENGINEER_LABEL
         self._text(
@@ -431,6 +479,82 @@ class Renderer:
             (player.position.x, player.position.y + player.radius + 15),
             anchor="midtop",
             bold=True,
+        )
+
+    def _draw_downed_player(self, player: PlayerSnapshot) -> None:
+        cx = round(player.position.x)
+        cy = round(player.position.y)
+        r = round(player.radius)
+        body = pygame.Rect(cx - r, cy - round(r * 0.55), 2 * r, round(r * 1.1))
+        pygame.draw.ellipse(self.surface, DOWNED_BODY, body)
+        pygame.draw.ellipse(self.surface, DOWNED_OUTLINE, body, width=2)
+        pygame.draw.line(
+            self.surface,
+            DOWNED_OUTLINE,
+            (cx - 7, cy - 7),
+            (cx + 7, cy + 7),
+            width=2,
+        )
+        pygame.draw.line(
+            self.surface,
+            DOWNED_OUTLINE,
+            (cx + 7, cy - 7),
+            (cx - 7, cy + 7),
+            width=2,
+        )
+        _health_bar(
+            self.surface,
+            cx - r - 8,
+            cy - r - 16,
+            2 * r + 16,
+            5,
+            player.downed_remaining_ticks,
+            DOWNED_DURATION_TICKS,
+            DEFEAT_COLOUR,
+        )
+        if player.revive_progress_ticks > 0:
+            _health_bar(
+                self.surface,
+                cx - r - 8,
+                cy - r - 25,
+                2 * r + 16,
+                5,
+                player.revive_progress_ticks,
+                REVIVE_TICKS,
+                REVIVE_BAR_FILL,
+            )
+        self._text(
+            "倒地",
+            16,
+            DOWNED_OUTLINE,
+            (player.position.x, player.position.y + player.radius + 15),
+            anchor="midtop",
+            bold=True,
+        )
+
+    def _draw_shield(self, player: PlayerSnapshot) -> None:
+        cx = round(player.position.x)
+        cy = round(player.position.y)
+        radius = round(player.radius) + 12
+        angle = math.atan2(player.facing.y, player.facing.x)
+        rect = pygame.Rect(cx - radius, cy - radius, 2 * radius, 2 * radius)
+        pygame.draw.arc(
+            self.surface,
+            SHIELD_ARC,
+            rect,
+            angle - math.pi / 2,
+            angle + math.pi / 2,
+            width=4,
+        )
+        _health_bar(
+            self.surface,
+            player.position.x - player.radius - 8,
+            player.position.y - player.radius - 16,
+            2 * player.radius + 16,
+            4,
+            player.shield_remaining_ticks,
+            GUARD_SHIELD_DURATION_TICKS,
+            SHIELD_BAR_FILL,
         )
 
     def _draw_player_shape(self, role: Role, center: Vec2, facing: Vec2, radius: float) -> None:
@@ -474,6 +598,8 @@ class Renderer:
     def _draw_enemy(self, enemy: EnemySnapshot) -> None:
         if enemy.kind is EnemyKind.CRAWLER:
             self._draw_crawler(enemy)
+        elif enemy.kind is EnemyKind.CHARGER:
+            self._draw_charger(enemy)
 
     def _draw_crawler(self, enemy: EnemySnapshot) -> None:
         cx = round(enemy.position.x)
@@ -513,30 +639,150 @@ class Renderer:
                 CRAWLER_BAR_FILL,
             )
 
+    def _draw_charger(self, enemy: EnemySnapshot) -> None:
+        cx = round(enemy.position.x)
+        cy = round(enemy.position.y)
+        r = round(enemy.radius)
+        dx = enemy.dash_direction.x
+        dy = enemy.dash_direction.y
+
+        if enemy.mode is EnemyMode.CHARGING:
+            length = 140
+            end = (round(cx + dx * length), round(cy + dy * length))
+            pygame.draw.line(
+                self.surface,
+                CHARGER_TELEGRAPH,
+                (cx, cy),
+                end,
+                width=3,
+            )
+            if dx != 0.0 or dy != 0.0:
+                angle = math.atan2(dy, dx)
+                left = (
+                    end[0] - math.cos(angle - 0.5) * 14,
+                    end[1] - math.sin(angle - 0.5) * 14,
+                )
+                right = (
+                    end[0] - math.cos(angle + 0.5) * 14,
+                    end[1] - math.sin(angle + 0.5) * 14,
+                )
+                pygame.draw.polygon(
+                    self.surface,
+                    CHARGER_TELEGRAPH,
+                    [end, left, right],
+                )
+            _health_bar(
+                self.surface,
+                cx - r - 10,
+                cy - r - 20,
+                2 * r + 20,
+                5,
+                CHARGER_CHARGE_TICKS - enemy.charge_ticks_remaining,
+                CHARGER_CHARGE_TICKS,
+                CHARGER_TELEGRAPH,
+            )
+        elif enemy.mode is EnemyMode.DASHING:
+            tail = (
+                round(cx - dx * 42),
+                round(cy - dy * 42),
+            )
+            pygame.draw.line(
+                self.surface,
+                CHARGER_DASH,
+                tail,
+                (cx, cy),
+                width=5,
+            )
+            pygame.draw.circle(
+                self.surface,
+                CHARGER_DASH,
+                (cx, cy),
+                r + 5,
+                width=2,
+            )
+
+        shadow = pygame.Rect(cx - r - 2, cy + round(r * 0.5), 2 * r + 4, round(r * 0.65))
+        pygame.draw.ellipse(self.surface, (5, 10, 21), shadow)
+
+        horn_left = [
+            (cx - r * 0.65, cy - r * 0.55),
+            (cx - r * 0.95, cy - r * 1.15),
+            (cx - r * 0.18, cy - r * 0.90),
+        ]
+        horn_right = [
+            (cx + r * 0.65, cy - r * 0.55),
+            (cx + r * 0.95, cy - r * 1.15),
+            (cx + r * 0.18, cy - r * 0.90),
+        ]
+        pygame.draw.polygon(self.surface, CHARGER_OUTLINE, horn_left)
+        pygame.draw.polygon(self.surface, CHARGER_OUTLINE, horn_right)
+
+        body = _diamond_points(cx, cy, r + 4)
+        pygame.draw.polygon(self.surface, CHARGER_BODY, body)
+        pygame.draw.polygon(self.surface, CHARGER_OUTLINE, body, width=2)
+        pygame.draw.polygon(
+            self.surface,
+            CHARGER_INNER,
+            _diamond_points(cx, cy, r * 0.50),
+        )
+        pygame.draw.circle(self.surface, CHARGER_OUTLINE, (cx - 4, cy - 4), 2)
+        pygame.draw.circle(self.surface, CHARGER_OUTLINE, (cx + 4, cy - 4), 2)
+
+        if enemy.health < enemy.max_health:
+            _health_bar(
+                self.surface,
+                cx - r - 8,
+                cy + r + 10,
+                2 * r + 16,
+                4,
+                enemy.health,
+                enemy.max_health,
+                CHARGER_BAR_FILL,
+            )
+        if enemy.mode is EnemyMode.STUNNED:
+            self._text(
+                "硬直",
+                14,
+                CHARGER_TELEGRAPH,
+                (cx, cy - r - 24),
+                bold=True,
+            )
+
     def _draw_spawn_warning(self, warning: SpawnWarning) -> None:
         x = min(max(warning.position.x, 24.0), FIELD_WIDTH - 24.0)
         y = min(max(warning.position.y, 84.0), FIELD_HEIGHT - 28.0)
         pulse = warning.remaining_ticks % 30
         radius = 12 + round(6 * pulse / 30)
         centre = (round(x), round(y))
-        pygame.draw.circle(self.surface, WARNING_COLOUR, centre, radius, width=2)
-        pygame.draw.circle(self.surface, WARNING_COLOUR, centre, 3)
+        colour = (
+            CHARGER_OUTLINE
+            if warning.kind is EnemyKind.CHARGER
+            else WARNING_COLOUR
+        )
+        pygame.draw.circle(self.surface, colour, centre, radius, width=2)
+        pygame.draw.circle(self.surface, colour, centre, 3)
         pygame.draw.line(
             self.surface,
-            WARNING_COLOUR,
+            colour,
             (centre[0] - radius - 5, centre[1]),
             (centre[0] + radius + 5, centre[1]),
             width=1,
         )
         pygame.draw.line(
             self.surface,
-            WARNING_COLOUR,
+            colour,
             (centre[0], centre[1] - radius - 5),
             (centre[0], centre[1] + radius + 5),
             width=1,
         )
-        self._text("!", 20, WARNING_COLOUR, (x, y), bold=True)
-        self._text("来袭", 14, WARNING_COLOUR, (x, y + 24), bold=True)
+        self._text("!", 20, colour, (x, y), bold=True)
+        self._text(
+            "冲锋" if warning.kind is EnemyKind.CHARGER else "来袭",
+            14,
+            colour,
+            (x, y + 24),
+            bold=True,
+        )
 
     def _draw_projectile(self, projectile: ProjectileSnapshot) -> None:
         cx = round(projectile.position.x)
@@ -562,10 +808,15 @@ class Renderer:
 
         pygame.draw.circle(self.surface, GUARD_BODY, (30, centre_y), 9)
         pygame.draw.circle(self.surface, GUARD_OUTLINE, (30, centre_y), 9, width=2)
+        guard_text = (
+            "守卫  倒地"
+            if snapshot.guard.downed
+            else f"守卫  {snapshot.guard.health} / {snapshot.guard.max_health}"
+        )
         self._text(
-            f"守卫  {snapshot.guard.health} / {snapshot.guard.max_health}",
+            guard_text,
             20,
-            BODY_TEXT,
+            DEFEAT_COLOUR if snapshot.guard.downed else BODY_TEXT,
             (50.0, centre_y),
             anchor="midleft",
         )
@@ -595,7 +846,11 @@ class Renderer:
             bold=True,
         )
 
-        engineer_text = f"工程师  {snapshot.engineer.health} / {snapshot.engineer.max_health}"
+        engineer_text = (
+            "工程师  倒地"
+            if snapshot.engineer.downed
+            else f"工程师  {snapshot.engineer.health} / {snapshot.engineer.max_health}"
+        )
         engineer_width = self._text_width(engineer_text, 20)
         icon_x = width - 24 - engineer_width - 18
         pygame.draw.polygon(
@@ -607,7 +862,13 @@ class Renderer:
             _diamond_points(icon_x, centre_y, 9),
             width=2,
         )
-        self._text(engineer_text, 20, BODY_TEXT, (width - 24.0, centre_y), anchor="midright")
+        self._text(
+            engineer_text,
+            20,
+            DEFEAT_COLOUR if snapshot.engineer.downed else BODY_TEXT,
+            (width - 24.0, centre_y),
+            anchor="midright",
+        )
 
         self._text("P 暂停", 18, MUTED_TEXT, (width - 24.0, 696.0), anchor="midright")
 
@@ -673,11 +934,11 @@ class Renderer:
         veil.fill((3, 7, 17, 176))
         self.surface.blit(veil, (0, 0))
 
-        panel = pygame.Rect(380, 150, 520, 420)
+        panel = pygame.Rect(380, 120, 520, 480)
         self._draw_panel(panel)
-        self._text("已暂停", 56, TITLE_GOLD, (640.0, 200.0), bold=True)
-        self._text("规则模拟已冻结", 20, MUTED_TEXT, (640.0, 248.0))
-        self._draw_control_rows(PAUSE_CONTROLS, start_y=300.0, row_height=42.0)
+        self._text("已暂停", 56, TITLE_GOLD, (640.0, 170.0), bold=True)
+        self._text("规则模拟已冻结", 20, MUTED_TEXT, (640.0, 218.0))
+        self._draw_control_rows(PAUSE_CONTROLS, start_y=260.0, row_height=38.0)
 
         hint = pygame.Surface((width, height), pygame.SRCALPHA)
         pygame.draw.rect(hint, PANEL_GLOW, panel, width=1, border_radius=18)

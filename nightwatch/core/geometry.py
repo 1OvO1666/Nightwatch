@@ -59,3 +59,43 @@ def segment_circle_entry(
     if t1 > 1.0 or t2 < 0.0:
         return None
     return max(0.0, t1)
+
+
+def clip_segment_to_field(
+    start: Vec2,
+    end: Vec2,
+    width: float,
+    height: float,
+) -> tuple[Vec2, bool]:
+    """Clip a segment to the field; report whether it exits through a wall."""
+    delta = end - start
+    t_enter = 0.0
+    t_exit = 1.0
+    for p, q in (
+        (-delta.x, start.x),
+        (delta.x, width - start.x),
+        (-delta.y, start.y),
+        (delta.y, height - start.y),
+    ):
+        if p == 0.0:
+            if q < 0.0:
+                return end, False
+            continue
+        ratio = q / p
+        if p < 0.0:
+            t_enter = max(t_enter, ratio)
+        else:
+            t_exit = min(t_exit, ratio)
+    if t_enter > t_exit:
+        return end, False
+
+    start_inside = (
+        0.0 <= start.x <= width and 0.0 <= start.y <= height
+    )
+    if start_inside:
+        if t_exit < 1.0:
+            return start + delta * max(0.0, t_exit), True
+        return end, False
+    if t_exit < 1.0:
+        return start + delta * t_exit, True
+    return end, False

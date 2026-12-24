@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from enum import Enum
+
 from .geometry import DOWN, Vec2
 
 FIXED_FPS = 60
@@ -23,15 +25,31 @@ GENERATOR_RADIUS = 46.0
 GENERATOR_MAX_HEALTH = 1000
 
 WAVE_CRAWLER_COUNTS = (8, 10, 12, 14, 16, 18, 20, 22, 26, 30)
+WAVE_CHARGER_COUNTS = (0, 2, 3, 4, 5, 6, 7, 8, 9, 11)
 WAVE_COUNT = len(WAVE_CRAWLER_COUNTS)
 
-CRAWLER_SPAWN_INTERVAL_TICKS = 60
+
+class EnemyKind(Enum):
+    CRAWLER = "crawler"
+    CHARGER = "charger"
+
+CRAWLER_SPAWN_INTERVAL_TICKS = 150
 CRAWLER_WARNING_TICKS = 60
 CRAWLER_RADIUS = 14.0
 CRAWLER_MAX_HEALTH = 26
 CRAWLER_SPEED = 85.0
 CRAWLER_ATTACK_DAMAGE = 7
 CRAWLER_ATTACK_INTERVAL_TICKS = 45
+
+CHARGER_RADIUS = 18.0
+CHARGER_MAX_HEALTH = 110
+CHARGER_SPEED = 135.0
+CHARGER_CHARGE_TICKS = 36
+CHARGER_DASH_SPEED = 680.0
+CHARGER_DASH_RANGE = 520.0
+CHARGER_DASH_DAMAGE = 55
+CHARGER_REST_TICKS = 60
+CHARGER_STUN_TICKS = 60
 
 # 0.46 s and 0.36 s rounded up to whole 60 Hz ticks.
 GUARD_ATTACK_COOLDOWN_TICKS = 28
@@ -45,9 +63,22 @@ ENGINEER_PROJECTILE_SPEED = 760.0
 ENGINEER_PROJECTILE_RANGE = 520.0
 
 SCRAP_PER_CRAWLER = 3
+SCRAP_PER_CHARGER = 8
+
+GUARD_SHIELD_SPEED_MULTIPLIER = 0.55
+GUARD_SHIELD_DURATION_TICKS = 120
+GUARD_SHIELD_COOLDOWN_TICKS = 150
+
+DOWNED_DURATION_TICKS = 300
+REVIVE_RANGE = 70.0
+REVIVE_TICKS = 90
+REVIVE_INVULNERABLE_TICKS = 90
+REVIVE_HEALTH_FRACTION = 0.5
 
 _SPAWN_MARGIN = 28.0
 _WAVE_SPAWN_STRIDE = 3
+_CHARGER_WAVE_SPAWN_STRIDE = 3
+_CHARGER_SPAWN_STRIDE = 5
 CRAWLER_SPAWN_POINTS = (
     Vec2(640.0, -_SPAWN_MARGIN),
     Vec2(-_SPAWN_MARGIN, 360.0),
@@ -66,6 +97,10 @@ CRAWLER_SPAWN_POINTS = (
     Vec2(1120.0, FIELD_HEIGHT + _SPAWN_MARGIN),
     Vec2(FIELD_WIDTH + _SPAWN_MARGIN, 420.0),
 )
+CHARGER_SPAWN_POINTS = (
+    Vec2(-_SPAWN_MARGIN, 180.0),
+    Vec2(-_SPAWN_MARGIN, 360.0),
+)
 
 
 def crawler_spawn_point(wave: int, spawn_index: int) -> Vec2:
@@ -74,3 +109,33 @@ def crawler_spawn_point(wave: int, spawn_index: int) -> Vec2:
         CRAWLER_SPAWN_POINTS
     )
     return CRAWLER_SPAWN_POINTS[point_index]
+
+
+def charger_spawn_point(wave: int, spawn_index: int) -> Vec2:
+    """Return the fixed spawn point for one charger in a wave."""
+    point_index = (
+        (wave - 1) * _CHARGER_WAVE_SPAWN_STRIDE
+        + spawn_index * _CHARGER_SPAWN_STRIDE
+    ) % len(CHARGER_SPAWN_POINTS)
+    return CHARGER_SPAWN_POINTS[point_index]
+
+
+def wave_spawn_plan(wave: int) -> tuple[EnemyKind, ...]:
+    """Return the fixed spawn order for one wave."""
+    crawlers = WAVE_CRAWLER_COUNTS[wave - 1]
+    chargers = WAVE_CHARGER_COUNTS[wave - 1]
+    plan: list[EnemyKind] = []
+    for index in range(max(crawlers, chargers)):
+        if index < crawlers:
+            plan.append(EnemyKind.CRAWLER)
+        if index < chargers:
+            plan.append(EnemyKind.CHARGER)
+    return tuple(plan)
+
+
+def scrap_reward(kind: EnemyKind) -> int:
+    if kind is EnemyKind.CRAWLER:
+        return SCRAP_PER_CRAWLER
+    if kind is EnemyKind.CHARGER:
+        return SCRAP_PER_CHARGER
+    raise ValueError(f"unknown enemy kind: {kind!r}")

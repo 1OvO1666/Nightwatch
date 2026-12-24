@@ -71,7 +71,7 @@ class GameWon:
 
 @dataclass(frozen=True, slots=True)
 class GameLost:
-    """The generator reached zero health."""
+    """The generator reached zero health or the players can no longer fight."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +89,44 @@ class WaveStarted:
     wave: int
 
 
+@dataclass(frozen=True, slots=True)
+class PlayerDamaged:
+    """A player took damage from a charger impact."""
+
+    role: Role
+    damage: int
+    health: int
+
+
+@dataclass(frozen=True, slots=True)
+class PlayerDowned:
+    """A player's health reached zero and they entered the downed state."""
+
+    role: Role
+
+
+@dataclass(frozen=True, slots=True)
+class PlayerRevived:
+    """A downed player was revived by their teammate."""
+
+    role: Role
+
+
+@dataclass(frozen=True, slots=True)
+class ShieldBlocked:
+    """The guard's raised shield blocked a charger impact."""
+
+    role: Role
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratorDamaged:
+    """The generator took damage from a monster."""
+
+    amount: int
+    health: int
+
+
 GameEvent = (
     GameStarted
     | GamePaused
@@ -103,4 +141,9 @@ GameEvent = (
     | GameLost
     | PlayerReadyToggled
     | WaveStarted
+    | PlayerDamaged
+    | PlayerDowned
+    | PlayerRevived
+    | ShieldBlocked
+    | GeneratorDamaged
 )

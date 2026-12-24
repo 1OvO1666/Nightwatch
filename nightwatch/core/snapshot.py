@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .data import WAVE_COUNT
+from .data import EnemyKind, WAVE_COUNT
 from .geometry import Vec2
 
 
@@ -21,10 +21,6 @@ class Role(Enum):
     ENGINEER = "engineer"
 
 
-class EnemyKind(Enum):
-    CRAWLER = "crawler"
-
-
 @dataclass(frozen=True, slots=True)
 class PlayerSnapshot:
     role: Role
@@ -35,6 +31,21 @@ class PlayerSnapshot:
     max_health: int
     attack_cooldown_ticks: int = 0
     ready: bool = False
+    shield_active: bool = False
+    shield_remaining_ticks: int = 0
+    shield_cooldown_ticks: int = 0
+    downed: bool = False
+    downed_remaining_ticks: int = 0
+    revive_progress_ticks: int = 0
+    invulnerable_ticks: int = 0
+
+
+class EnemyMode(Enum):
+    APPROACH = "approach"
+    CHARGING = "charging"
+    DASHING = "dashing"
+    RESTING = "resting"
+    STUNNED = "stunned"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +74,11 @@ class EnemySnapshot:
     health: int
     max_health: int
     attack_cooldown_ticks: int = 0
+    mode: EnemyMode = EnemyMode.APPROACH
+    charge_ticks_remaining: int = 0
+    dash_direction: Vec2 = Vec2()
+    dash_remaining_distance: float = 0.0
+    recovery_ticks_remaining: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +113,7 @@ class GameSnapshot:
     enemies: tuple[EnemySnapshot, ...] = ()
     projectiles: tuple[ProjectileSnapshot, ...] = ()
     spawn_warnings: tuple[SpawnWarning, ...] = ()
-    pending_spawns: int = 0
+    spawn_queue: tuple[EnemyKind, ...] = ()
     spawn_timer_ticks: int = 0
     next_spawn_index: int = 0
     next_warning_id: int = 1
@@ -108,6 +124,10 @@ class GameSnapshot:
     @property
     def players(self) -> tuple[PlayerSnapshot, PlayerSnapshot]:
         return (self.guard, self.engineer)
+
+    @property
+    def pending_spawns(self) -> int:
+        return len(self.spawn_queue)
 
     def player(self, role: Role) -> PlayerSnapshot:
         if role is Role.GUARD:
