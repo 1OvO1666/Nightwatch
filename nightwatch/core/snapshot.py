@@ -82,6 +82,16 @@ class SlashEffectSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class TurretShotSnapshot:
+    """A turret shot's fading tracer, from the muzzle to where it hit."""
+
+    turret_id: int
+    position: Vec2
+    target_position: Vec2
+    remaining_ticks: int
+
+
+@dataclass(frozen=True, slots=True)
 class PlayerSnapshot:
     role: Role
     position: Vec2
@@ -197,6 +207,7 @@ class GameSnapshot:
     turret_cap: int = TURRET_CAP
     placement_feedback: PlacementFeedback | None = None
     slash_effect: SlashEffectSnapshot | None = None
+    turret_shots: tuple[TurretShotSnapshot, ...] = ()
     wave: int = 0
     wave_count: int = WAVE_COUNT
     enemies: tuple[EnemySnapshot, ...] = ()

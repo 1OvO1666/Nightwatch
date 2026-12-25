@@ -68,6 +68,7 @@ from .data import (
     TURRET_RANGE,
     TURRET_RADIUS,
     TURRET_REPAIR_RANGE,
+    TURRET_SHOT_EFFECT_TICKS,
     UPGRADE_INDEX,
     UPGRADE_KINDS,
     UPGRADE_MAX_LEVEL,
@@ -141,6 +142,7 @@ from .snapshot import (
     SlashEffectSnapshot,
     SpawnWarning,
     TurretSnapshot,
+    TurretShotSnapshot,
 )
 
 
@@ -303,6 +305,7 @@ def _advance_world(
     """Advance active play by one fixed 1/60 second step."""
     events: list[GameEvent] = []
     snapshot = _tick_slash_effect(snapshot)
+    snapshot = _tick_turret_shots(snapshot)
     anchored_roles, repair_target = _resolve_channels(snapshot, frame)
     guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
@@ -429,6 +432,17 @@ def _tick_slash_effect(snapshot: GameSnapshot) -> GameSnapshot:
     return replace(
         snapshot, slash_effect=replace(effect, remaining_ticks=remaining)
     )
+
+
+def _tick_turret_shots(snapshot: GameSnapshot) -> GameSnapshot:
+    if not snapshot.turret_shots:
+        return snapshot
+    shots: list[TurretShotSnapshot] = []
+    for shot in snapshot.turret_shots:
+        remaining = shot.remaining_ticks - 1
+        if remaining > 0:
+            shots.append(replace(shot, remaining_ticks=remaining))
+    return replace(snapshot, turret_shots=tuple(shots))
 
 
 def _turret_position_is_legal(
@@ -675,6 +689,7 @@ def _advance_turrets(
     enemies = list(snapshot.enemies)
     scrap = snapshot.scrap
     turrets: list[TurretSnapshot] = []
+    shots: list[TurretShotSnapshot] = list(snapshot.turret_shots)
     for turret in snapshot.turrets:
         cooldown = max(0, turret.attack_cooldown_ticks - 1)
         if not turret.wreck and cooldown == 0 and enemies:
@@ -695,6 +710,14 @@ def _advance_turrets(
                         target.position,
                     )
                 )
+                shots.append(
+                    TurretShotSnapshot(
+                        turret_id=turret.turret_id,
+                        position=turret.position,
+                        target_position=target.position,
+                        remaining_ticks=TURRET_SHOT_EFFECT_TICKS,
+                    )
+                )
                 damaged, reward = _hit_enemy(
                     target, TURRET_ATTACK_DAMAGE, events
                 )
@@ -710,6 +733,7 @@ def _advance_turrets(
         turrets=tuple(turrets),
         enemies=tuple(enemies),
         scrap=scrap,
+        turret_shots=tuple(shots),
     )
 
 
@@ -969,6 +993,7 @@ def _advance_intermission_world(
     events: list[GameEvent],
 ) -> GameSnapshot:
     snapshot = _tick_slash_effect(snapshot)
+    snapshot = _tick_turret_shots(snapshot)
     guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
         snapshot,

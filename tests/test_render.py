@@ -18,9 +18,11 @@ from nightwatch.core import (
     ProjectileSnapshot,
     RepairChannelSnapshot,
     RepairTargetKind,
+    TurretShotSnapshot,
     UpgradeKind,
     Vec2,
 )
+from nightwatch.core.data import TURRET_SHOT_EFFECT_TICKS
 from nightwatch.render import (
     GAME_TITLE,
     PAUSE_CONTROLS,
@@ -169,6 +171,47 @@ def test_renderer_draws_a_bright_slash_fan_in_front_of_the_guard() -> None:
     renderer.draw(expired)
     expired_frame = frame_bytes(surface)
     renderer.draw(replace(active, slash_effect=None))
+    assert expired_frame == plain_frame
+
+
+def test_renderer_draws_a_fading_turret_tracer_from_muzzle_to_target() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    base = session.snapshot
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+
+    shot = TurretShotSnapshot(
+        turret_id=1,
+        position=Vec2(300.0, 600.0),
+        target_position=Vec2(500.0, 600.0),
+        remaining_ticks=TURRET_SHOT_EFFECT_TICKS,
+    )
+    on_line = (400, 600)
+    off_line = (400, 635)
+
+    renderer.draw(base)
+    plain_frame = frame_bytes(surface)
+    plain_on = tuple(surface.get_at(on_line))
+    plain_off = tuple(surface.get_at(off_line))
+
+    active = replace(base, turret_shots=(shot,))
+    renderer.draw(active)
+    assert frame_bytes(surface) != plain_frame
+    assert sum(tuple(surface.get_at(on_line))[:3]) > sum(plain_on[:3])
+    assert tuple(surface.get_at(off_line)) == plain_off
+    active_on = sum(tuple(surface.get_at(on_line))[:3])
+
+    faded = replace(active, turret_shots=(replace(shot, remaining_ticks=1),))
+    renderer.draw(faded)
+    faded_on = sum(tuple(surface.get_at(on_line))[:3])
+    assert faded_on < active_on
+    assert faded_on > sum(plain_on[:3])
+
+    expired = replace(active, turret_shots=(replace(shot, remaining_ticks=0),))
+    renderer.draw(expired)
+    expired_frame = frame_bytes(surface)
+    renderer.draw(base)
     assert expired_frame == plain_frame
 
 

@@ -28,7 +28,7 @@ from nightwatch.core import (
     TurretSnapshot,
     Vec2,
 )
-from nightwatch.core.data import GENERATOR_POSITION
+from nightwatch.core.data import GENERATOR_POSITION, TURRET_SHOT_EFFECT_TICKS
 
 from helpers import (
     down_guard_near_engineer,
@@ -43,6 +43,17 @@ from helpers import (
 
 def place_turret(session: GameSession) -> StepResult:
     return session.step(InputFrame(engineer=PlayerInput(place_turret_pressed=True)))
+
+
+def wait_for_first_turret_shot(
+    session: GameSession,
+) -> tuple[StepResult, TurretFired]:
+    for _ in range(1400):
+        result = session.step()
+        for event in result.events:
+            if isinstance(event, TurretFired):
+                return result, event
+    raise AssertionError("the turret never fired")
 
 
 def test_engineer_presses_r_to_place_a_full_health_turret_at_their_feet_for_free() -> None:
@@ -226,6 +237,56 @@ def test_turret_fires_every_0_55_seconds_at_the_nearest_monster_in_range_for_20(
     assert later_fire_ticks[0] == tick + 33
     assert session.snapshot.guard.health == 180
     assert session.snapshot.engineer.health == 110
+
+
+def test_a_turret_shot_leaves_a_fading_trace_from_turret_to_target() -> None:
+    session = start_session()
+    place_turret(session)
+    assert session.snapshot.turret_shots == ()
+
+    result, event = wait_for_first_turret_shot(session)
+    shot = result.snapshot.turret_shots[-1]
+
+    assert shot.turret_id == event.turret_id
+    assert shot.position == event.position
+    assert shot.target_position == event.target_position
+    assert shot.remaining_ticks == TURRET_SHOT_EFFECT_TICKS
+
+    remaining = []
+    for _ in range(TURRET_SHOT_EFFECT_TICKS - 1):
+        result = session.step()
+        shots = result.snapshot.turret_shots
+        assert len(shots) == 1
+        remaining.append(shots[0].remaining_ticks)
+    assert remaining == list(range(TURRET_SHOT_EFFECT_TICKS - 1, 0, -1))
+
+    result = session.step()
+    assert result.snapshot.turret_shots == ()
+
+
+def test_a_paused_game_freezes_turret_shot_traces_and_escaping_clears_them() -> None:
+    session = start_session()
+    place_turret(session)
+    result, _ = wait_for_first_turret_shot(session)
+    shot = result.snapshot.turret_shots[-1]
+
+    paused = session.step(InputFrame(pause_pressed=True)).snapshot
+    assert paused.phase is Phase.PAUSED
+    assert paused.turret_shots == (shot,)
+    for _ in range(5):
+        frozen = session.step().snapshot
+    assert frozen.turret_shots == (shot,)
+
+    resumed = session.step(InputFrame(pause_pressed=True)).snapshot
+    assert resumed.phase is Phase.PLAYING
+    assert resumed.turret_shots == (shot,)
+    after = session.step().snapshot
+    assert after.turret_shots[0].remaining_ticks == shot.remaining_ticks - 1
+
+    session.step(InputFrame(pause_pressed=True))
+    title = session.step(InputFrame(cancel_pressed=True)).snapshot
+    assert title.phase is Phase.TITLE
+    assert title.turret_shots == ()
 
 
 def test_a_single_turret_clears_wave_one_and_crawlers_never_damage_it() -> None:

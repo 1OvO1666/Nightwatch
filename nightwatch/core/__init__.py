@@ -64,6 +64,7 @@ from .snapshot import (
     Role,
     SlashEffectSnapshot,
     SpawnWarning,
+    TurretShotSnapshot,
     TurretSnapshot,
 )
 
@@ -123,6 +124,7 @@ __all__ = [
     "TurretPlaced",
     "TurretPlacementRejected",
     "TurretRestored",
+    "TurretShotSnapshot",
     "TurretSnapshot",
     "UPGRADES",
     "UpgradeDefinition",

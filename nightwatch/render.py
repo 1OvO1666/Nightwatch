@@ -29,6 +29,7 @@ from .core import (
     Role,
     SlashEffectSnapshot,
     SpawnWarning,
+    TurretShotSnapshot,
     TurretSnapshot,
     UpgradeKind,
     UpgradeOwner,
@@ -45,6 +46,7 @@ from .core.data import (
     GUARD_SHIELD_COOLDOWN_TICKS,
     GUARD_SHIELD_DURATION_TICKS,
     GUARD_SLASH_EFFECT_TICKS,
+    TURRET_SHOT_EFFECT_TICKS,
     UPGRADES,
     UPGRADES_BY_KIND,
     UPGRADE_MAX_LEVEL,
@@ -172,6 +174,8 @@ TURRET_OUTLINE = (164, 236, 232)
 TURRET_INNER = (24, 72, 84)
 TURRET_LABEL = (168, 232, 224)
 TURRET_BAR_FILL = (96, 214, 196)
+TURRET_SHOT_GLOW = (64, 214, 202)
+TURRET_SHOT_CORE = (214, 253, 245)
 WRECK_BODY = (74, 82, 96)
 WRECK_OUTLINE = (140, 150, 168)
 WRECK_LABEL = (170, 180, 198)
@@ -552,6 +556,8 @@ class Renderer:
             self._draw_spawn_warning(warning)
         for enemy in snapshot.enemies:
             self._draw_enemy(enemy)
+        for shot in snapshot.turret_shots:
+            self._draw_turret_shot(shot)
         for projectile in snapshot.projectiles:
             self._draw_projectile(projectile)
         if snapshot.slash_effect is not None:
@@ -686,6 +692,57 @@ class Renderer:
             anchor="midtop",
             bold=True,
         )
+
+    def _draw_turret_shot(self, shot: TurretShotSnapshot) -> None:
+        """Draw a fading tracer from a firing turret to its target."""
+        if shot.remaining_ticks <= 0:
+            return
+        life = shot.remaining_ticks / TURRET_SHOT_EFFECT_TICKS
+        age = 1.0 - life
+        sx = round(shot.position.x)
+        sy = round(shot.position.y)
+        ex = round(shot.target_position.x)
+        ey = round(shot.target_position.y)
+
+        pad = 12
+        left = min(sx, ex) - pad
+        top = min(sy, ey) - pad
+        overlay = pygame.Surface(
+            (abs(ex - sx) + 2 * pad, abs(ey - sy) + 2 * pad), pygame.SRCALPHA
+        )
+        start = (sx - left, sy - top)
+        end = (ex - left, ey - top)
+
+        pygame.draw.line(
+            overlay, (*TURRET_SHOT_GLOW, round(85 * life)), start, end, 9
+        )
+        pygame.draw.line(
+            overlay, (*TURRET_SHOT_CORE, round(255 * life)), start, end, 3
+        )
+
+        # A bright round races down the trace, then sparks where it landed.
+        travel = min(1.0, age / 0.5)
+        head = (
+            round(start[0] + (end[0] - start[0]) * travel),
+            round(start[1] + (end[1] - start[1]) * travel),
+        )
+        pygame.draw.circle(
+            overlay, (*TURRET_SHOT_GLOW, round(150 * life)), head, 7
+        )
+        pygame.draw.circle(
+            overlay, (*TURRET_SHOT_CORE, round(255 * life)), head, 3
+        )
+        if travel >= 1.0:
+            spark = (age - 0.5) / 0.5
+            pygame.draw.circle(
+                overlay,
+                (*TURRET_SHOT_CORE, round(210 * life)),
+                end,
+                4 + round(12 * min(1.0, spark)),
+                width=2,
+            )
+
+        self.surface.blit(overlay, (left, top))
 
     def _draw_repair_channels(self, snapshot: GameSnapshot) -> None:
         for player in snapshot.players:
