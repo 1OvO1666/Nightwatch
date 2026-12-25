@@ -30,18 +30,17 @@ from nightwatch.core import (
     Vec2,
     WaveStarted,
 )
-from nightwatch.core.data import (
-    GENERATOR_POSITION,
-    GUARD_ATTACK_HALF_ANGLE_DEGREES,
-    GUARD_ATTACK_RANGE,
+from nightwatch.core.data import GENERATOR_POSITION
+
+from helpers import (
+    aim_guard,
+    down_guard_near_engineer,
+    fight_at_generator_until,
+    move_engineer_to,
+    move_guard_to,
+    position_guard_at_generator,
+    start_session,
 )
-
-
-def start_session() -> GameSession:
-    session = GameSession()
-    result = session.step(InputFrame(confirm_pressed=True))
-    assert result.snapshot.phase is Phase.PLAYING
-    return session
 
 
 def wait_for_all_crawlers_to_stop_at_the_generator(
@@ -68,84 +67,6 @@ def wait_for_all_crawlers_to_stop_at_the_generator(
             return
         session.step()
     raise AssertionError("crawlers did not all reach the generator")
-
-
-def position_guard_at_generator(session: GameSession) -> None:
-    for _ in range(46):
-        session.step(InputFrame(guard=PlayerInput(move=Vec2(0.0, -1.0))))
-    for _ in range(46):
-        session.step(InputFrame(guard=PlayerInput(move=Vec2(1.0, 0.0))))
-
-
-def aim_guard(
-    snapshot,
-    prioritize: EnemyKind | None = EnemyKind.CRAWLER,
-    *,
-    only_kind: EnemyKind | None = None,
-) -> Vec2 | None:
-    directions = (
-        Vec2(1.0, 0.0),
-        Vec2(1.0, 1.0),
-        Vec2(0.0, 1.0),
-        Vec2(-1.0, 1.0),
-        Vec2(-1.0, 0.0),
-        Vec2(-1.0, -1.0),
-        Vec2(0.0, -1.0),
-        Vec2(1.0, -1.0),
-    )
-    minimum_dot = math.cos(math.radians(GUARD_ATTACK_HALF_ANGLE_DEGREES))
-    best_direction: Vec2 | None = None
-    best_score = -1
-    best_distance = math.inf
-    for direction in directions:
-        normalized = direction.normalized()
-        score = 0
-        nearest = math.inf
-        for enemy in snapshot.enemies:
-            if only_kind is not None and enemy.kind is not only_kind:
-                continue
-            offset = enemy.position - snapshot.guard.position
-            distance = offset.length()
-            if distance > GUARD_ATTACK_RANGE:
-                continue
-            if (
-                distance == 0.0
-                or normalized.dot(offset.normalized()) >= minimum_dot - 1e-9
-            ):
-                weight = 100 if enemy.kind is prioritize else 1
-                score += weight
-                nearest = min(nearest, distance)
-        if score > best_score or (
-            score == best_score and score > 0 and nearest < best_distance
-        ):
-            best_direction = normalized
-            best_score = score
-            best_distance = nearest
-    return best_direction
-
-
-def fight_at_generator_until(
-    session: GameSession, predicate, *, max_ticks: int = 20000
-) -> None:
-    center = GENERATOR_POSITION
-
-    for _ in range(max_ticks):
-        snapshot = session.snapshot
-        if predicate(snapshot):
-            return
-        move = Vec2()
-        attack = False
-        if snapshot.guard.attack_cooldown_ticks <= 1 and snapshot.enemies:
-            target = aim_guard(snapshot)
-            if target is not None:
-                move = target
-                attack = True
-        if not attack:
-            offset = center - snapshot.guard.position
-            if offset.length() > 1e-6:
-                move = offset.normalized()
-        session.step(InputFrame(guard=PlayerInput(move=move, attack_held=attack)))
-    raise AssertionError("the fight did not reach the expected state")
 
 
 def test_enter_starts_wave_one_with_a_crawler_spawn_warning() -> None:
@@ -812,24 +733,6 @@ def start_wave_two(session: GameSession) -> None:
     assert result.snapshot.wave == 2
 
 
-def move_guard_to(session: GameSession, target: Vec2) -> None:
-    for _ in range(400):
-        offset = target - session.snapshot.guard.position
-        if offset.length() < 5.0:
-            return
-        session.step(InputFrame(guard=PlayerInput(move=offset)))
-    raise AssertionError("the guard did not reach the requested position")
-
-
-def move_engineer_to(session: GameSession, target: Vec2) -> None:
-    for _ in range(400):
-        offset = target - session.snapshot.engineer.position
-        if offset.length() < 5.0:
-            return
-        session.step(InputFrame(engineer=PlayerInput(move=offset)))
-    raise AssertionError("the engineer did not reach the requested position")
-
-
 def play_wave_with_chargers_until(
     session: GameSession,
     predicate,
@@ -1134,38 +1037,6 @@ def reach_one_charger_with_no_crawlers(session: GameSession) -> None:
             )
         )
     raise AssertionError("the crawler phase did not leave one charger")
-
-
-def down_guard_near_engineer(session: GameSession) -> None:
-    position_guard_at_generator(session)
-    fight_at_generator_until(
-        session, lambda snapshot: snapshot.phase is Phase.INTERMISSION
-    )
-    for _ in range(97):
-        session.step(InputFrame(guard=PlayerInput(move=Vec2(-1.0, 0.0))))
-    for _ in range(104):
-        session.step(InputFrame(engineer=PlayerInput(move=Vec2(-1.0, 0.0))))
-    for _ in range(28):
-        session.step(InputFrame(engineer=PlayerInput(move=Vec2(0.0, -1.0))))
-    assert (
-        session.snapshot.guard.position - session.snapshot.engineer.position
-    ).length() <= 70.0
-    session.step(
-        InputFrame(
-            guard=PlayerInput(attack_pressed=True),
-            engineer=PlayerInput(attack_pressed=True),
-        )
-    )
-    assert session.snapshot.wave == 2
-
-    for _ in range(4000):
-        result = session.step(InputFrame(engineer=PlayerInput(interact_held=True)))
-        if result.snapshot.guard.downed:
-            break
-        assert result.snapshot.phase is Phase.PLAYING
-    assert session.snapshot.guard.downed
-    assert session.snapshot.guard.health == 0
-    assert session.snapshot.engineer.health == 110
 
 
 def test_guard_shield_blocks_a_charger_from_the_front_and_stuns_it() -> None:

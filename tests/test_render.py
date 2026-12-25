@@ -9,8 +9,12 @@ from nightwatch.core import (
     GameSession,
     InputFrame,
     Phase,
+    PlacementFailure,
+    PlacementFeedback,
     PlayerInput,
     ProjectileSnapshot,
+    RepairChannelSnapshot,
+    RepairTargetKind,
     Vec2,
 )
 from nightwatch.render import (
@@ -38,6 +42,7 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
         "方向键",
         "Shift",
         "E",
+        "R",
         "P",
         "Esc",
     }
@@ -50,6 +55,9 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert "工程师" in controls["方向键"]
     assert "举盾" in controls["Shift"]
     assert "救援" in controls["E"]
+    assert "修理" in controls["E"]
+    assert "放置炮塔" in controls["R"]
+    assert "工程师" in controls["R"]
     assert "暂停" in controls["P"]
     assert "标题" in controls["Esc"]
 
@@ -60,6 +68,8 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert "空格" in pause_controls
     assert "Shift" in pause_controls
     assert "E" in pause_controls
+    assert "R" in pause_controls
+    assert "放置炮塔" in pause_controls["R"]
     assert "继续" in pause_controls["P"]
     assert "标题" in pause_controls["Esc"]
 
@@ -258,3 +268,69 @@ def test_renderer_draws_charger_telegraphs_shield_downed_and_invulnerable_states
         )
     )
     assert frame_bytes(surface) != base_frame
+
+
+def test_renderer_draws_turrets_wrecks_repair_channels_and_placement_feedback() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    session.step(InputFrame(engineer=PlayerInput(place_turret_pressed=True)))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(session.snapshot, spawn_warnings=())
+    turret = base.turrets[0]
+
+    renderer.draw(base)
+    turret_frame = frame_bytes(surface)
+
+    renderer.draw(replace(base, turrets=()))
+    no_turret_frame = frame_bytes(surface)
+    assert no_turret_frame != turret_frame
+
+    renderer.draw(replace(base, turrets=(replace(turret, health=60),)))
+    damaged_frame = frame_bytes(surface)
+    assert damaged_frame != turret_frame
+
+    wreck = replace(turret, health=0, wreck=True)
+    renderer.draw(replace(base, turrets=(wreck,)))
+    wreck_frame = frame_bytes(surface)
+    assert wreck_frame != turret_frame
+    assert wreck_frame != damaged_frame
+
+    partially_repaired_wreck = replace(turret, health=45, wreck=True)
+    renderer.draw(replace(base, turrets=(partially_repaired_wreck,)))
+    assert frame_bytes(surface) != wreck_frame
+
+    renderer.draw(replace(base, turret_cap=2))
+    assert frame_bytes(surface) != turret_frame
+
+    generator_channel = RepairChannelSnapshot(
+        kind=RepairTargetKind.GENERATOR, turret_id=None, ticks=12
+    )
+    renderer.draw(
+        replace(base, engineer=replace(base.engineer, repair_channel=generator_channel))
+    )
+    generator_channel_frame = frame_bytes(surface)
+    assert generator_channel_frame != turret_frame
+
+    turret_channel = RepairChannelSnapshot(
+        kind=RepairTargetKind.TURRET, turret_id=turret.turret_id, ticks=12
+    )
+    renderer.draw(
+        replace(base, engineer=replace(base.engineer, repair_channel=turret_channel))
+    )
+    turret_channel_frame = frame_bytes(surface)
+    assert turret_channel_frame != generator_channel_frame
+
+    at_cap = PlacementFeedback(
+        failure=PlacementFailure.AT_CAP, remaining_ticks=90
+    )
+    renderer.draw(replace(base, placement_feedback=at_cap))
+    at_cap_frame = frame_bytes(surface)
+    assert at_cap_frame != turret_frame
+
+    illegal = PlacementFeedback(
+        failure=PlacementFailure.ILLEGAL_POSITION, remaining_ticks=90
+    )
+    renderer.draw(replace(base, placement_feedback=illegal))
+    illegal_frame = frame_bytes(surface)
+    assert illegal_frame != at_cap_frame

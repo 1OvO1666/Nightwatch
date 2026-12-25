@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import math
+from typing import NamedTuple
 
 from .data import (
     CHARGER_CHARGE_TICKS,
@@ -43,15 +44,24 @@ from .data import (
     GENERATOR_MAX_HEALTH,
     GENERATOR_POSITION,
     GENERATOR_RADIUS,
+    GENERATOR_REPAIR_RANGE,
     DOWNED_DURATION_TICKS,
     GUARD_SHIELD_COOLDOWN_TICKS,
     GUARD_SHIELD_DURATION_TICKS,
     GUARD_SHIELD_SPEED_MULTIPLIER,
     INITIAL_FACING,
+    REPAIR_HP_PER_TICK,
     REVIVE_INVULNERABLE_TICKS,
     REVIVE_HEALTH_FRACTION,
     REVIVE_RANGE,
     REVIVE_TICKS,
+    TURRET_ATTACK_DAMAGE,
+    TURRET_ATTACK_INTERVAL_TICKS,
+    TURRET_MAX_HEALTH,
+    TURRET_PLACEMENT_FEEDBACK_TICKS,
+    TURRET_RANGE,
+    TURRET_RADIUS,
+    TURRET_REPAIR_RANGE,
     WAVE_COUNT,
     charger_spawn_point,
     crawler_spawn_point,
@@ -72,7 +82,15 @@ from .events import (
     PlayerRevived,
     PulseFired,
     PulseHit,
+    RepairStarted,
+    RepairStopped,
     ShieldBlocked,
+    TurretDamaged,
+    TurretDestroyed,
+    TurretFired,
+    TurretPlaced,
+    TurretPlacementRejected,
+    TurretRestored,
     WaveStarted,
 )
 from .geometry import Vec2, clip_segment_to_field, segment_circle_entry
@@ -84,10 +102,15 @@ from .snapshot import (
     GameSnapshot,
     GeneratorSnapshot,
     Phase,
+    PlacementFailure,
+    PlacementFeedback,
     PlayerSnapshot,
     ProjectileSnapshot,
+    RepairChannelSnapshot,
+    RepairTargetKind,
     Role,
     SpawnWarning,
+    TurretSnapshot,
 )
 
 
@@ -163,6 +186,7 @@ def _advance_player(
             downed_remaining_ticks=max(0, player.downed_remaining_ticks - 1),
             shield_active=False,
             shield_remaining_ticks=0,
+            repair_channel=None,
         )
 
     shield_active = False
@@ -206,18 +230,18 @@ def _advance_player(
 def _advance_players(
     snapshot: GameSnapshot,
     frame: InputFrame,
-    channelers: set[Role],
+    anchored_roles: set[Role],
 ) -> tuple[PlayerSnapshot, PlayerSnapshot]:
     return (
         _advance_player(
             snapshot.guard,
             frame.guard,
-            channeling=Role.GUARD in channelers,
+            channeling=Role.GUARD in anchored_roles,
         ),
         _advance_player(
             snapshot.engineer,
             frame.engineer,
-            channeling=Role.ENGINEER in channelers,
+            channeling=Role.ENGINEER in anchored_roles,
         ),
     )
 
@@ -227,8 +251,8 @@ def _advance_world(
 ) -> tuple[GameSnapshot, list[GameEvent]]:
     """Advance active play by one fixed 1/60 second step."""
     events: list[GameEvent] = []
-    channelers = _revive_channelers(snapshot, frame)
-    guard, engineer = _advance_players(snapshot, frame, channelers)
+    anchored_roles, repair_target = _resolve_channels(snapshot, frame)
+    guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
         snapshot,
         tick=snapshot.tick + 1,
@@ -236,23 +260,26 @@ def _advance_world(
         engineer=engineer,
     )
     snapshot = _advance_wave_spawns(snapshot)
+    snapshot = _advance_placement(snapshot, frame, anchored_roles, events)
     snapshot, attack_events = _guard_attack(
         snapshot,
         (frame.guard.attack_held or frame.guard.attack_pressed)
-        and Role.GUARD not in channelers,
+        and Role.GUARD not in anchored_roles,
     )
     events.extend(attack_events)
     snapshot, pulse_events = _engineer_attack(
         snapshot,
         (frame.engineer.attack_held or frame.engineer.attack_pressed)
-        and Role.ENGINEER not in channelers,
+        and Role.ENGINEER not in anchored_roles,
     )
     events.extend(pulse_events)
     snapshot, projectile_events = _advance_projectiles(snapshot)
     events.extend(projectile_events)
+    snapshot = _advance_turrets(snapshot, events)
     hit_roles: set[Role] = set()
     snapshot = _advance_enemies(snapshot, events, hit_roles)
-    snapshot = _advance_revive(snapshot, channelers, hit_roles, events)
+    snapshot = _advance_revive(snapshot, anchored_roles, hit_roles, events)
+    snapshot = _advance_repair(snapshot, repair_target, events)
     snapshot, outcome_events = _resolve_outcome(snapshot)
     events.extend(outcome_events)
     return snapshot, events
@@ -310,20 +337,324 @@ def _enemy_from_warning(warning: SpawnWarning, enemy_id: int) -> EnemySnapshot:
     )
 
 
+def _tick_placement_feedback(snapshot: GameSnapshot) -> GameSnapshot:
+    feedback = snapshot.placement_feedback
+    if feedback is None:
+        return snapshot
+    remaining = feedback.remaining_ticks - 1
+    if remaining <= 0:
+        return replace(snapshot, placement_feedback=None)
+    return replace(
+        snapshot,
+        placement_feedback=replace(feedback, remaining_ticks=remaining),
+    )
+
+
+def _turret_position_is_legal(
+    snapshot: GameSnapshot, position: Vec2
+) -> bool:
+    if not (
+        position.x - TURRET_RADIUS >= 0.0
+        and position.x + TURRET_RADIUS <= FIELD_WIDTH
+        and position.y - TURRET_RADIUS >= 0.0
+        and position.y + TURRET_RADIUS <= FIELD_HEIGHT
+    ):
+        return False
+    generator = snapshot.generator
+    if (
+        position - generator.position
+    ).length() < TURRET_RADIUS + generator.radius:
+        return False
+    for turret in snapshot.turrets:
+        if (position - turret.position).length() < TURRET_RADIUS + turret.radius:
+            return False
+    return True
+
+
+def _place_turret(
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    anchored_roles: set[Role],
+) -> tuple[GameSnapshot, list[GameEvent]]:
+    if not frame.engineer.place_turret_pressed:
+        return snapshot, []
+    engineer = snapshot.engineer
+    if engineer.downed or Role.ENGINEER in anchored_roles:
+        return snapshot, []
+
+    if len(snapshot.turrets) >= snapshot.turret_cap:
+        failure = PlacementFailure.AT_CAP
+    elif not _turret_position_is_legal(snapshot, engineer.position):
+        failure = PlacementFailure.ILLEGAL_POSITION
+    else:
+        turret = TurretSnapshot(
+            turret_id=snapshot.next_turret_id,
+            position=engineer.position,
+            radius=TURRET_RADIUS,
+            health=float(TURRET_MAX_HEALTH),
+            max_health=TURRET_MAX_HEALTH,
+        )
+        return (
+            replace(
+                snapshot,
+                turrets=snapshot.turrets + (turret,),
+                next_turret_id=snapshot.next_turret_id + 1,
+                placement_feedback=None,
+            ),
+            [TurretPlaced(turret.turret_id, turret.position)],
+        )
+
+    return (
+        replace(
+            snapshot,
+            placement_feedback=PlacementFeedback(
+                failure=failure,
+                remaining_ticks=TURRET_PLACEMENT_FEEDBACK_TICKS,
+            ),
+        ),
+        [TurretPlacementRejected(failure)],
+    )
+
+
+def _advance_placement(
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    anchored_roles: set[Role],
+    events: list[GameEvent],
+) -> GameSnapshot:
+    snapshot = _tick_placement_feedback(snapshot)
+    snapshot, placement_events = _place_turret(snapshot, frame, anchored_roles)
+    events.extend(placement_events)
+    return snapshot
+
+
+class _RepairTarget(NamedTuple):
+    kind: RepairTargetKind
+    turret_id: int | None = None
+
+
+def _nearest_damaged_facility(
+    snapshot: GameSnapshot, position: Vec2
+) -> _RepairTarget | None:
+    candidates: list[tuple[float, int, _RepairTarget]] = []
+    generator = snapshot.generator
+    if generator.health < generator.max_health:
+        distance = (position - generator.position).length()
+        if distance <= GENERATOR_REPAIR_RANGE:
+            candidates.append(
+                (distance, 0, _RepairTarget(RepairTargetKind.GENERATOR))
+            )
+    for index, turret in enumerate(snapshot.turrets):
+        if turret.health < turret.max_health:
+            distance = (position - turret.position).length()
+            if distance <= TURRET_REPAIR_RANGE:
+                candidates.append(
+                    (
+                        distance,
+                        index + 1,
+                        _RepairTarget(RepairTargetKind.TURRET, turret.turret_id),
+                    )
+                )
+    if not candidates:
+        return None
+    _, _, target = min(
+        candidates, key=lambda candidate: (candidate[0], candidate[1])
+    )
+    return target
+
+
+def _repair_target(
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    revive_channelers: set[Role],
+) -> _RepairTarget | None:
+    engineer = snapshot.engineer
+    if (
+        engineer.downed
+        or Role.ENGINEER in revive_channelers
+        or not frame.engineer.interact_held
+        or frame.engineer.move.normalized().length() != 0.0
+    ):
+        return None
+    return _nearest_damaged_facility(snapshot, engineer.position)
+
+
+def _resolve_channels(
+    snapshot: GameSnapshot, frame: InputFrame
+) -> tuple[set[Role], _RepairTarget | None]:
+    """Roles that must hold still this step, plus the engineer's repair target."""
+    revive_channelers = _revive_channelers(snapshot, frame)
+    repair_target = _repair_target(snapshot, frame, revive_channelers)
+    anchored_roles = set(revive_channelers)
+    if repair_target is not None:
+        anchored_roles.add(Role.ENGINEER)
+    return anchored_roles, repair_target
+
+
+def _advance_repair(
+    snapshot: GameSnapshot,
+    repair_target: _RepairTarget | None,
+    events: list[GameEvent],
+) -> GameSnapshot:
+    engineer = snapshot.engineer
+    previous = engineer.repair_channel
+    if engineer.downed or repair_target is None:
+        if previous is not None:
+            events.append(RepairStopped(previous.kind, previous.turret_id))
+            return replace(
+                snapshot,
+                engineer=replace(engineer, repair_channel=None),
+            )
+        return snapshot
+
+    kind = repair_target.kind
+    turret_id = repair_target.turret_id
+    if kind is RepairTargetKind.GENERATOR and snapshot.generator.health <= 0.0:
+        if previous is not None:
+            events.append(RepairStopped(previous.kind, previous.turret_id))
+        return replace(
+            snapshot,
+            engineer=replace(engineer, repair_channel=None),
+        )
+    if (
+        previous is None
+        or previous.kind is not kind
+        or previous.turret_id != turret_id
+    ):
+        if previous is not None:
+            events.append(RepairStopped(previous.kind, previous.turret_id))
+        events.append(RepairStarted(kind, turret_id))
+        ticks = 1
+    else:
+        ticks = previous.ticks + 1
+
+    if kind is RepairTargetKind.GENERATOR:
+        generator = snapshot.generator
+        health = min(
+            float(generator.max_health),
+            generator.health + REPAIR_HP_PER_TICK,
+        )
+        snapshot = replace(
+            snapshot,
+            generator=replace(generator, health=health),
+        )
+        completed = health >= generator.max_health
+    else:
+        turrets = list(snapshot.turrets)
+        index = next(
+            index
+            for index, turret in enumerate(turrets)
+            if turret.turret_id == turret_id
+        )
+        turret = turrets[index]
+        health = min(
+            float(turret.max_health),
+            turret.health + REPAIR_HP_PER_TICK,
+        )
+        restored = turret.wreck and health >= turret.max_health
+        turret = replace(
+            turret,
+            health=health,
+            wreck=turret.wreck and not restored,
+        )
+        if restored:
+            events.append(TurretRestored(turret.turret_id))
+        turrets[index] = turret
+        snapshot = replace(snapshot, turrets=tuple(turrets))
+        completed = health >= turret.max_health
+
+    if completed:
+        events.append(RepairStopped(kind, turret_id))
+        channel: RepairChannelSnapshot | None = None
+    else:
+        channel = RepairChannelSnapshot(
+            kind=kind, turret_id=turret_id, ticks=ticks
+        )
+    return replace(
+        snapshot,
+        engineer=replace(snapshot.engineer, repair_channel=channel),
+    )
+
+
+def _advance_turrets(
+    snapshot: GameSnapshot, events: list[GameEvent]
+) -> GameSnapshot:
+    if not snapshot.turrets:
+        return snapshot
+    enemies = list(snapshot.enemies)
+    scrap = snapshot.scrap
+    turrets: list[TurretSnapshot] = []
+    for turret in snapshot.turrets:
+        cooldown = max(0, turret.attack_cooldown_ticks - 1)
+        if not turret.wreck and cooldown == 0 and enemies:
+            target_index: int | None = None
+            target_distance = math.inf
+            for index, enemy in enumerate(enemies):
+                distance = (enemy.position - turret.position).length()
+                if distance <= TURRET_RANGE and distance < target_distance:
+                    target_index = index
+                    target_distance = distance
+            if target_index is not None:
+                target = enemies[target_index]
+                events.append(
+                    TurretFired(
+                        turret.turret_id,
+                        turret.position,
+                        target.enemy_id,
+                        target.position,
+                    )
+                )
+                damaged, reward = _hit_enemy(
+                    target, TURRET_ATTACK_DAMAGE, events
+                )
+                scrap += reward
+                if damaged is None:
+                    enemies.pop(target_index)
+                else:
+                    enemies[target_index] = damaged
+                cooldown = TURRET_ATTACK_INTERVAL_TICKS
+        turrets.append(replace(turret, attack_cooldown_ticks=cooldown))
+    return replace(
+        snapshot,
+        turrets=tuple(turrets),
+        enemies=tuple(enemies),
+        scrap=scrap,
+    )
+
+
+def _damage_turret(
+    turret: TurretSnapshot,
+    damage: int,
+    events: list[GameEvent],
+) -> TurretSnapshot:
+    if turret.wreck:
+        return turret
+    health = max(0.0, turret.health - damage)
+    events.append(TurretDamaged(turret.turret_id, damage, health))
+    if health <= 0.0:
+        events.append(TurretDestroyed(turret.turret_id, turret.position))
+        return replace(turret, health=0.0, wreck=True)
+    return replace(turret, health=health)
+
+
 def _advance_intermission(
     snapshot: GameSnapshot, frame: InputFrame
 ) -> tuple[GameSnapshot, list[GameEvent]]:
     events: list[GameEvent] = []
-    guard, engineer = _advance_players(snapshot, frame, set())
+    anchored_roles, repair_target = _resolve_channels(snapshot, frame)
+    guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
         snapshot,
         tick=snapshot.tick + 1,
         guard=guard,
         engineer=engineer,
     )
+    snapshot = _advance_placement(snapshot, frame, anchored_roles, events)
+    snapshot = _advance_turrets(snapshot, events)
+    snapshot = _advance_repair(snapshot, repair_target, events)
 
-    guard_ready = guard.ready
-    engineer_ready = engineer.ready
+    guard_ready = snapshot.guard.ready
+    engineer_ready = snapshot.engineer.ready
     if frame.guard.attack_pressed:
         guard_ready = not guard_ready
         events.append(PlayerReadyToggled(Role.GUARD, guard_ready))
@@ -333,8 +664,8 @@ def _advance_intermission(
 
     snapshot = replace(
         snapshot,
-        guard=replace(guard, ready=guard_ready),
-        engineer=replace(engineer, ready=engineer_ready),
+        guard=replace(snapshot.guard, ready=guard_ready),
+        engineer=replace(snapshot.engineer, ready=engineer_ready),
     )
     if guard_ready and engineer_ready:
         next_wave = snapshot.wave + 1
@@ -355,7 +686,7 @@ def _advance_downed_player(
     player: PlayerSnapshot,
     other: PlayerSnapshot,
     rescuer_role: Role,
-    channelers: set[Role],
+    anchored_roles: set[Role],
     hit_roles: set[Role],
     events: list[GameEvent],
 ) -> PlayerSnapshot:
@@ -363,7 +694,7 @@ def _advance_downed_player(
         return replace(player, revive_progress_ticks=0)
     if (
         other.downed
-        or rescuer_role not in channelers
+        or rescuer_role not in anchored_roles
         or rescuer_role in hit_roles
         or player.downed_remaining_ticks <= 0
     ):
@@ -388,7 +719,7 @@ def _advance_downed_player(
 
 def _advance_revive(
     snapshot: GameSnapshot,
-    channelers: set[Role],
+    anchored_roles: set[Role],
     hit_roles: set[Role],
     events: list[GameEvent],
 ) -> GameSnapshot:
@@ -396,7 +727,7 @@ def _advance_revive(
         snapshot.guard,
         snapshot.engineer,
         Role.ENGINEER,
-        channelers,
+        anchored_roles,
         hit_roles,
         events,
     )
@@ -404,7 +735,7 @@ def _advance_revive(
         snapshot.engineer,
         snapshot.guard,
         Role.GUARD,
-        channelers,
+        anchored_roles,
         hit_roles,
         events,
     )
@@ -435,13 +766,17 @@ def _resolve_outcome(
     snapshot: GameSnapshot,
 ) -> tuple[GameSnapshot, list[GameEvent]]:
     if snapshot.generator.health <= 0 or _player_failure(snapshot):
+        snapshot, outcome_events = _end_repair_channel(snapshot)
+        outcome_events.append(GameLost())
         return (
             replace(snapshot, phase=Phase.DEFEAT, projectiles=()),
-            [GameLost()],
+            outcome_events,
         )
     if not _wave_is_clear(snapshot):
         return snapshot, []
+    snapshot, outcome_events = _end_repair_channel(snapshot)
     if snapshot.wave >= WAVE_COUNT:
+        outcome_events.append(GameWon())
         return (
             replace(
                 snapshot,
@@ -449,8 +784,9 @@ def _resolve_outcome(
                 projectiles=(),
                 spawn_timer_ticks=0,
             ),
-            [GameWon()],
+            outcome_events,
         )
+    outcome_events.append(IntermissionStarted(snapshot.wave))
     return (
         replace(
             snapshot,
@@ -460,8 +796,21 @@ def _resolve_outcome(
             guard=_heal_player_for_intermission(snapshot.guard),
             engineer=_heal_player_for_intermission(snapshot.engineer),
         ),
-        [IntermissionStarted(snapshot.wave)],
+        outcome_events,
     )
+
+
+def _end_repair_channel(
+    snapshot: GameSnapshot,
+) -> tuple[GameSnapshot, list[GameEvent]]:
+    """Clear an active repair when the step ends the current phase."""
+    channel = snapshot.engineer.repair_channel
+    if channel is None:
+        return snapshot, []
+    return replace(
+        snapshot,
+        engineer=replace(snapshot.engineer, repair_channel=None),
+    ), [RepairStopped(channel.kind, channel.turret_id)]
 
 
 def _damage_enemy(
@@ -474,6 +823,18 @@ def _damage_enemy(
         return replace(enemy, health=health)
     events.append(EnemyDefeated(enemy.enemy_id, enemy.position))
     return None
+
+
+def _hit_enemy(
+    enemy: EnemySnapshot,
+    damage: int,
+    events: list[GameEvent],
+) -> tuple[EnemySnapshot | None, int]:
+    """Damage one enemy and return its new state plus any scrap it was worth."""
+    damaged = _damage_enemy(enemy, damage, events)
+    if damaged is None:
+        return None, scrap_reward(enemy.kind)
+    return damaged, 0
 
 
 def _guard_attack(
@@ -508,10 +869,9 @@ def _guard_attack(
         if enemy.enemy_id not in target_ids:
             enemies.append(enemy)
             continue
-        damaged = _damage_enemy(enemy, GUARD_ATTACK_DAMAGE, events)
-        if damaged is None:
-            defeated += scrap_reward(enemy.kind)
-        else:
+        damaged, reward = _hit_enemy(enemy, GUARD_ATTACK_DAMAGE, events)
+        defeated += reward
+        if damaged is not None:
             enemies.append(damaged)
 
     return (
@@ -603,10 +963,12 @@ def _advance_projectiles(
             travel * (hit_t or 0.0)
         )
         events.append(PulseHit(hit_position))
-        damaged = _damage_enemy(enemy, ENGINEER_PROJECTILE_DAMAGE, events)
+        damaged, reward = _hit_enemy(
+            enemy, ENGINEER_PROJECTILE_DAMAGE, events
+        )
+        scrap += reward
         if damaged is None:
             enemies.pop(hit_index)
-            scrap += scrap_reward(enemy.kind)
         else:
             enemies[hit_index] = damaged
 
@@ -674,12 +1036,13 @@ def _advance_enemies(
     guard = snapshot.guard
     engineer = snapshot.engineer
     generator = snapshot.generator
+    turrets = list(snapshot.turrets)
     enemies: list[EnemySnapshot] = []
 
     for enemy in snapshot.enemies:
         if enemy.kind is EnemyKind.CHARGER:
-            enemy, guard, engineer, generator = _advance_charger(
-                enemy, guard, engineer, generator, events, hit_roles
+            enemy, guard, engineer, generator, turrets = _advance_charger(
+                enemy, guard, engineer, generator, turrets, events, hit_roles
             )
         else:
             enemy, generator = _advance_crawler(enemy, generator, events)
@@ -691,6 +1054,7 @@ def _advance_enemies(
         guard=guard,
         engineer=engineer,
         generator=generator,
+        turrets=tuple(turrets),
     )
 
 
@@ -712,7 +1076,7 @@ def _advance_crawler(
         distance = (generator.position - position).length()
 
     if distance <= stop_distance + 1e-9 and cooldown == 0:
-        health = max(0, generator.health - CRAWLER_ATTACK_DAMAGE)
+        health = max(0.0, generator.health - CRAWLER_ATTACK_DAMAGE)
         generator = replace(
             generator,
             health=health,
@@ -726,17 +1090,27 @@ def _advance_crawler(
     )
 
 
-def _nearest_standing_player(
-    position: Vec2, guard: PlayerSnapshot, engineer: PlayerSnapshot
-) -> PlayerSnapshot | None:
-    candidates: list[tuple[float, PlayerSnapshot]] = []
+def _nearest_charger_target(
+    position: Vec2,
+    guard: PlayerSnapshot,
+    engineer: PlayerSnapshot,
+    turrets: list[TurretSnapshot],
+) -> Vec2 | None:
+    candidates: list[tuple[float, int, Vec2]] = []
     if not guard.downed:
-        candidates.append(((position - guard.position).length(), guard))
+        candidates.append(((position - guard.position).length(), 0, guard.position))
     if not engineer.downed:
-        candidates.append(((position - engineer.position).length(), engineer))
+        candidates.append(
+            ((position - engineer.position).length(), 1, engineer.position)
+        )
+    for index, turret in enumerate(turrets):
+        if not turret.wreck:
+            candidates.append(
+                ((position - turret.position).length(), 2 + index, turret.position)
+            )
     if not candidates:
         return None
-    return min(candidates, key=lambda candidate: candidate[0])[1]
+    return min(candidates, key=lambda candidate: (candidate[0], candidate[1]))[2]
 
 
 def _shield_blocks(guard: PlayerSnapshot, dash_direction: Vec2) -> bool:
@@ -776,14 +1150,23 @@ def _advance_charger(
     guard: PlayerSnapshot,
     engineer: PlayerSnapshot,
     generator: GeneratorSnapshot,
+    turrets: list[TurretSnapshot],
     events: list[GameEvent],
     hit_roles: set[Role],
-) -> tuple[EnemySnapshot, PlayerSnapshot, PlayerSnapshot, GeneratorSnapshot]:
+) -> tuple[
+    EnemySnapshot,
+    PlayerSnapshot,
+    PlayerSnapshot,
+    GeneratorSnapshot,
+    list[TurretSnapshot],
+]:
     if enemy.mode is EnemyMode.APPROACH:
-        target = _nearest_standing_player(enemy.position, guard, engineer)
-        if target is None:
-            return enemy, guard, engineer, generator
-        offset = target.position - enemy.position
+        target_position = _nearest_charger_target(
+            enemy.position, guard, engineer, turrets
+        )
+        if target_position is None:
+            return enemy, guard, engineer, generator, turrets
+        offset = target_position - enemy.position
         distance = offset.length()
         if distance <= CHARGER_DASH_RANGE:
             direction = offset.normalized()
@@ -801,6 +1184,7 @@ def _advance_charger(
                 guard,
                 engineer,
                 generator,
+                turrets,
             )
         step = min(CHARGER_SPEED * FIXED_DT, distance)
         return (
@@ -808,6 +1192,7 @@ def _advance_charger(
             guard,
             engineer,
             generator,
+            turrets,
         )
 
     if enemy.mode is EnemyMode.CHARGING:
@@ -818,6 +1203,7 @@ def _advance_charger(
                 guard,
                 engineer,
                 generator,
+                turrets,
             )
         return (
             replace(
@@ -829,11 +1215,12 @@ def _advance_charger(
             guard,
             engineer,
             generator,
+            turrets,
         )
 
     if enemy.mode is EnemyMode.DASHING:
         return _advance_charger_dash(
-            enemy, guard, engineer, generator, events, hit_roles
+            enemy, guard, engineer, generator, turrets, events, hit_roles
         )
 
     remaining = enemy.recovery_ticks_remaining - 1
@@ -843,6 +1230,7 @@ def _advance_charger(
             guard,
             engineer,
             generator,
+            turrets,
         )
     return (
         replace(
@@ -855,6 +1243,7 @@ def _advance_charger(
         guard,
         engineer,
         generator,
+        turrets,
     )
 
 
@@ -863,9 +1252,16 @@ def _advance_charger_dash(
     guard: PlayerSnapshot,
     engineer: PlayerSnapshot,
     generator: GeneratorSnapshot,
+    turrets: list[TurretSnapshot],
     events: list[GameEvent],
     hit_roles: set[Role],
-) -> tuple[EnemySnapshot, PlayerSnapshot, PlayerSnapshot, GeneratorSnapshot]:
+) -> tuple[
+    EnemySnapshot,
+    PlayerSnapshot,
+    PlayerSnapshot,
+    GeneratorSnapshot,
+    list[TurretSnapshot],
+]:
     travel = min(
         CHARGER_DASH_SPEED * FIXED_DT,
         enemy.dash_remaining_distance,
@@ -881,6 +1277,7 @@ def _advance_charger_dash(
             guard,
             engineer,
             generator,
+            turrets,
         )
 
     end = enemy.position + enemy.dash_direction * travel
@@ -894,6 +1291,7 @@ def _advance_charger_dash(
 
     hit_role: Role | None = None
     hit_generator = False
+    hit_turret_index: int | None = None
     hit_t: float | None = None
     for role, player in ((Role.GUARD, guard), (Role.ENGINEER, engineer)):
         if player.downed:
@@ -904,6 +1302,7 @@ def _advance_charger_dash(
         if t is not None and (hit_t is None or t < hit_t):
             hit_role = role
             hit_generator = False
+            hit_turret_index = None
             hit_t = t
     t = segment_circle_entry(
         enemy.position, end, generator.position, generator.radius
@@ -911,12 +1310,28 @@ def _advance_charger_dash(
     if t is not None and (hit_t is None or t < hit_t):
         hit_role = None
         hit_generator = True
+        hit_turret_index = None
         hit_t = t
+    for index, turret in enumerate(turrets):
+        if turret.wreck:
+            continue
+        t = segment_circle_entry(
+            enemy.position, end, turret.position, turret.radius
+        )
+        if t is not None and (hit_t is None or t < hit_t):
+            hit_role = None
+            hit_generator = False
+            hit_turret_index = index
+            hit_t = t
 
     if hit_t is not None:
         contact = enemy.position + enemy.dash_direction * (travel * hit_t)
-        if hit_generator:
-            health = max(0, generator.health - CHARGER_DASH_DAMAGE)
+        if hit_turret_index is not None:
+            turrets[hit_turret_index] = _damage_turret(
+                turrets[hit_turret_index], CHARGER_DASH_DAMAGE, events
+            )
+        elif hit_generator:
+            health = max(0.0, generator.health - CHARGER_DASH_DAMAGE)
             generator = replace(
                 generator,
                 health=health,
@@ -936,6 +1351,7 @@ def _advance_charger_dash(
                     guard,
                     engineer,
                     generator,
+                    turrets,
                 )
             guard, _ = _damage_player(guard, CHARGER_DASH_DAMAGE, events)
             hit_roles.add(Role.GUARD)
@@ -955,6 +1371,7 @@ def _advance_charger_dash(
             guard,
             engineer,
             generator,
+            turrets,
         )
 
     remaining = enemy.dash_remaining_distance - travel
@@ -970,6 +1387,7 @@ def _advance_charger_dash(
             guard,
             engineer,
             generator,
+            turrets,
         )
     return (
         replace(
@@ -980,6 +1398,7 @@ def _advance_charger_dash(
         guard,
         engineer,
         generator,
+        turrets,
     )
 
 

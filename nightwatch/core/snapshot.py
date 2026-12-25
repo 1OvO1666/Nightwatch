@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .data import EnemyKind, WAVE_COUNT
+from .data import TURRET_CAP, EnemyKind, WAVE_COUNT
 from .geometry import Vec2
 
 
@@ -19,6 +19,33 @@ class Phase(Enum):
 class Role(Enum):
     GUARD = "guard"
     ENGINEER = "engineer"
+
+
+class RepairTargetKind(Enum):
+    GENERATOR = "generator"
+    TURRET = "turret"
+
+
+class PlacementFailure(Enum):
+    AT_CAP = "at_cap"
+    ILLEGAL_POSITION = "illegal_position"
+
+
+@dataclass(frozen=True, slots=True)
+class RepairChannelSnapshot:
+    """The facility the engineer is currently channel-repairing."""
+
+    kind: RepairTargetKind
+    turret_id: int | None = None
+    ticks: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementFeedback:
+    """A recent rejected turret placement, kept visible for a while."""
+
+    failure: PlacementFailure
+    remaining_ticks: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +65,7 @@ class PlayerSnapshot:
     downed_remaining_ticks: int = 0
     revive_progress_ticks: int = 0
     invulnerable_ticks: int = 0
+    repair_channel: RepairChannelSnapshot | None = None
 
 
 class EnemyMode(Enum):
@@ -52,7 +80,7 @@ class EnemyMode(Enum):
 class GeneratorSnapshot:
     position: Vec2
     radius: float
-    health: int
+    health: float
     max_health: int
 
 
@@ -61,8 +89,10 @@ class TurretSnapshot:
     turret_id: int
     position: Vec2
     radius: float
-    health: int
+    health: float
     max_health: int
+    wreck: bool = False
+    attack_cooldown_ticks: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +138,8 @@ class GameSnapshot:
     generator: GeneratorSnapshot
     scrap: int
     turrets: tuple[TurretSnapshot, ...] = ()
+    turret_cap: int = TURRET_CAP
+    placement_feedback: PlacementFeedback | None = None
     wave: int = 0
     wave_count: int = WAVE_COUNT
     enemies: tuple[EnemySnapshot, ...] = ()
@@ -119,6 +151,7 @@ class GameSnapshot:
     next_warning_id: int = 1
     next_enemy_id: int = 1
     next_projectile_id: int = 1
+    next_turret_id: int = 1
     paused_from: Phase | None = None
 
     @property

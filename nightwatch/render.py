@@ -20,10 +20,13 @@ from .core import (
     GameSnapshot,
     GeneratorSnapshot,
     Phase,
+    PlacementFailure,
     PlayerSnapshot,
     ProjectileSnapshot,
+    RepairTargetKind,
     Role,
     SpawnWarning,
+    TurretSnapshot,
     Vec2,
 )
 from .core.data import (
@@ -53,7 +56,8 @@ TITLE_CONTROLS = (
     ControlHint("空格", "守卫挥砍 / 整备时就绪"),
     ControlHint("方向键", "工程师移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "靠近倒地队友按住救援"),
+    ControlHint("E", "按住救援 / 工程师修理设施"),
+    ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("P", "暂停 / 继续"),
     ControlHint("Esc", "暂停时返回标题"),
 )
@@ -65,7 +69,8 @@ PAUSE_CONTROLS = (
     ControlHint("空格", "守卫挥砍 / 整备时就绪"),
     ControlHint("方向键", "工程师移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "靠近倒地队友按住救援"),
+    ControlHint("E", "按住救援 / 工程师修理设施"),
+    ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("Enter", "工程师脉冲与就绪"),
 )
 
@@ -134,6 +139,22 @@ GENERATOR_INNER = (24, 33, 55)
 GENERATOR_LABEL = (250, 226, 145)
 GENERATOR_BAR_BACK = (17, 27, 47)
 GENERATOR_BAR_FILL = (231, 194, 88)
+
+TURRET_BODY = (58, 142, 150)
+TURRET_OUTLINE = (164, 236, 232)
+TURRET_INNER = (24, 72, 84)
+TURRET_LABEL = (168, 232, 224)
+TURRET_BAR_FILL = (96, 214, 196)
+WRECK_BODY = (74, 82, 96)
+WRECK_OUTLINE = (140, 150, 168)
+WRECK_LABEL = (170, 180, 198)
+WRECK_BAR_FILL = (146, 156, 174)
+REPAIR_BEAM = (126, 232, 170)
+REPAIR_LABEL = (150, 240, 184)
+REPAIR_BAR_FILL = (104, 226, 152)
+PLACEMENT_FEEDBACK_FILL = (38, 16, 22, 224)
+PLACEMENT_FEEDBACK_EDGE = (255, 120, 104)
+PLACEMENT_FEEDBACK_TEXT = (255, 196, 180)
 
 FACING_MARK = (252, 246, 228)
 
@@ -216,7 +237,7 @@ def _health_bar(
     y: float,
     width: float,
     height: float,
-    health: int,
+    health: float,
     max_health: int,
     fill_colour: tuple[int, int, int],
 ) -> None:
@@ -345,12 +366,12 @@ class Renderer:
         self._text(GAME_TITLE, 84, TITLE_GOLD, (640.0, 120.0), bold=True)
         self._text(TITLE_SUBTITLE, 26, BODY_TEXT, (640.0, 193.0))
 
-        panel = pygame.Rect(350, 236, 580, 430)
+        panel = pygame.Rect(350, 230, 580, 456)
         self._draw_panel(panel)
 
-        self._text("当前已实现的操作", 22, ACCENT_GOLD, (640.0, 268.0), bold=True)
-        self._draw_control_rows(TITLE_CONTROLS, start_y=310.0, row_height=38.0)
-        self._text(TITLE_TAGLINE, 18, MUTED_TEXT, (640.0, 606.0))
+        self._text("当前已实现的操作", 22, ACCENT_GOLD, (640.0, 262.0), bold=True)
+        self._draw_control_rows(TITLE_CONTROLS, start_y=300.0, row_height=36.0)
+        self._text(TITLE_TAGLINE, 18, MUTED_TEXT, (640.0, 646.0))
 
     def _draw_panel(self, rect: pygame.Rect) -> None:
         shadow = pygame.Rect(rect.x + 6, rect.y + 8, rect.width, rect.height)
@@ -382,6 +403,8 @@ class Renderer:
     def _draw_field(self, snapshot: GameSnapshot) -> None:
         self.surface.blit(self._stage_background, (0, 0))
         self._draw_generator(snapshot.generator)
+        for turret in snapshot.turrets:
+            self._draw_turret(turret)
         for warning in snapshot.spawn_warnings:
             self._draw_spawn_warning(warning)
         for enemy in snapshot.enemies:
@@ -390,7 +413,9 @@ class Renderer:
             self._draw_projectile(projectile)
         for player in snapshot.players:
             self._draw_player(player)
+        self._draw_repair_channels(snapshot)
         self._draw_hud(snapshot)
+        self._draw_placement_feedback(snapshot)
 
     def _draw_generator(self, generator: GeneratorSnapshot) -> None:
         cx = round(generator.position.x)
@@ -443,6 +468,158 @@ class Renderer:
             generator.max_health,
             GENERATOR_BAR_FILL,
         )
+
+    def _draw_turret(self, turret: TurretSnapshot) -> None:
+        cx = round(turret.position.x)
+        cy = round(turret.position.y)
+        r = round(turret.radius)
+
+        shadow = pygame.Rect(cx - r - 2, cy + round(r * 0.5), 2 * r + 4, round(r * 0.65))
+        pygame.draw.ellipse(self.surface, (5, 10, 21), shadow)
+
+        if turret.wreck:
+            body = _diamond_points(cx, cy, r)
+            pygame.draw.polygon(self.surface, WRECK_BODY, body)
+            pygame.draw.polygon(self.surface, WRECK_OUTLINE, body, width=2)
+            pygame.draw.line(
+                self.surface,
+                WRECK_OUTLINE,
+                (cx - 8, cy - 8),
+                (cx + 8, cy + 8),
+                width=2,
+            )
+            pygame.draw.line(
+                self.surface,
+                WRECK_OUTLINE,
+                (cx + 8, cy - 8),
+                (cx - 8, cy + 8),
+                width=2,
+            )
+            label = "残骸"
+            label_colour = WRECK_LABEL
+            bar_colour = WRECK_BAR_FILL
+        else:
+            pygame.draw.rect(
+                self.surface,
+                TURRET_OUTLINE,
+                pygame.Rect(cx - 4, cy - r - 8, 8, r + 8),
+                border_radius=3,
+            )
+            pygame.draw.circle(self.surface, TURRET_BODY, (cx, cy), r)
+            pygame.draw.circle(self.surface, TURRET_OUTLINE, (cx, cy), r, width=3)
+            pygame.draw.circle(
+                self.surface, TURRET_INNER, (cx, cy), max(3, round(r * 0.45))
+            )
+            label = "炮塔"
+            label_colour = TURRET_LABEL
+            bar_colour = TURRET_BAR_FILL
+
+        _health_bar(
+            self.surface,
+            turret.position.x - turret.radius - 6,
+            turret.position.y - turret.radius - 14,
+            2 * turret.radius + 12,
+            5,
+            turret.health,
+            turret.max_health,
+            bar_colour,
+        )
+        self._text(
+            f"{round(turret.health)} / {turret.max_health}",
+            13,
+            label_colour,
+            (turret.position.x, turret.position.y - turret.radius - 28),
+            anchor="midbottom",
+            bold=True,
+        )
+        self._text(
+            label,
+            15,
+            label_colour,
+            (turret.position.x, turret.position.y + turret.radius + 10),
+            anchor="midtop",
+            bold=True,
+        )
+
+    def _draw_repair_channels(self, snapshot: GameSnapshot) -> None:
+        for player in snapshot.players:
+            channel = player.repair_channel
+            if channel is None:
+                continue
+            if channel.kind is RepairTargetKind.GENERATOR:
+                target_position = snapshot.generator.position
+                target_health = snapshot.generator.health
+                target_max_health = snapshot.generator.max_health
+                label = "修理中 · 发电机"
+            else:
+                turret = next(
+                    (
+                        candidate
+                        for candidate in snapshot.turrets
+                        if candidate.turret_id == channel.turret_id
+                    ),
+                    None,
+                )
+                if turret is None:
+                    continue
+                target_position = turret.position
+                target_health = turret.health
+                target_max_health = turret.max_health
+                label = "修理中 · 炮塔"
+
+            start = (round(player.position.x), round(player.position.y))
+            end = (round(target_position.x), round(target_position.y))
+            pygame.draw.line(self.surface, REPAIR_BEAM, start, end, width=3)
+            ring_radius = 4 + (channel.ticks % 6)
+            pygame.draw.circle(
+                self.surface, REPAIR_BEAM, end, ring_radius, width=2
+            )
+            self._text(
+                label,
+                14,
+                REPAIR_LABEL,
+                (player.position.x, player.position.y - player.radius - 66),
+                bold=True,
+            )
+            _health_bar(
+                self.surface,
+                player.position.x - 30,
+                player.position.y - player.radius - 50,
+                60,
+                5,
+                target_health,
+                target_max_health,
+                REPAIR_BAR_FILL,
+            )
+
+    def _draw_placement_feedback(self, snapshot: GameSnapshot) -> None:
+        feedback = snapshot.placement_feedback
+        if feedback is None:
+            return
+        message = (
+            "炮塔已达上限"
+            if feedback.failure is PlacementFailure.AT_CAP
+            else "此处无法放置炮塔"
+        )
+        image = self._font(20, True).render(message, True, PLACEMENT_FEEDBACK_TEXT)
+        rect = image.get_rect(center=(640, 662))
+        panel = rect.inflate(36, 18)
+        background = pygame.Surface(panel.size, pygame.SRCALPHA)
+        pygame.draw.rect(
+            background,
+            PLACEMENT_FEEDBACK_FILL,
+            background.get_rect(),
+            border_radius=10,
+        )
+        self.surface.blit(background, panel.topleft)
+        pygame.draw.rect(
+            self.surface,
+            PLACEMENT_FEEDBACK_EDGE,
+            panel,
+            width=2,
+            border_radius=10,
+        )
+        self.surface.blit(image, rect)
 
     def _draw_player(self, player: PlayerSnapshot) -> None:
         if player.downed:
@@ -824,7 +1001,7 @@ class Renderer:
         pygame.draw.polygon(self.surface, GENERATOR_BODY, _gear_points(276, centre_y, 12, 10))
         pygame.draw.circle(self.surface, GENERATOR_INNER, (276, centre_y), 5)
         self._text(
-            f"发电机  {snapshot.generator.health} / {snapshot.generator.max_health}",
+            f"发电机  {round(snapshot.generator.health)} / {snapshot.generator.max_health}",
             20,
             GENERATOR_LABEL,
             (296.0, centre_y),
@@ -843,6 +1020,18 @@ class Renderer:
             22,
             ACCENT_GOLD,
             (760.0, centre_y),
+            bold=True,
+        )
+        wrecks = sum(1 for turret in snapshot.turrets if turret.wreck)
+        turret_text = f"炮塔  {len(snapshot.turrets)} / {snapshot.turret_cap}"
+        if wrecks:
+            turret_text += f" · 残骸 {wrecks}"
+        self._text(
+            turret_text,
+            20,
+            TURRET_LABEL,
+            (850.0, centre_y),
+            anchor="midleft",
             bold=True,
         )
 

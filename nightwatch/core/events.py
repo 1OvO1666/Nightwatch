@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .geometry import Vec2
-from .snapshot import Role
+from .snapshot import PlacementFailure, RepairTargetKind, Role
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +124,72 @@ class GeneratorDamaged:
     """The generator took damage from a monster."""
 
     amount: int
-    health: int
+    health: float
+
+
+@dataclass(frozen=True, slots=True)
+class TurretPlaced:
+    """The engineer placed a fresh turret at their feet."""
+
+    turret_id: int
+    position: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class TurretPlacementRejected:
+    """A turret placement request was refused without spending anything."""
+
+    reason: PlacementFailure
+
+
+@dataclass(frozen=True, slots=True)
+class TurretFired:
+    """A working turret shot the nearest monster in range."""
+
+    turret_id: int
+    position: Vec2
+    target_id: int
+    target_position: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class TurretDamaged:
+    """A charger impact damaged a working turret."""
+
+    turret_id: int
+    damage: int
+    health: float
+
+
+@dataclass(frozen=True, slots=True)
+class TurretDestroyed:
+    """A turret reached zero health and became a wreck."""
+
+    turret_id: int
+    position: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class TurretRestored:
+    """A wreck was repaired to full health and can fire again."""
+
+    turret_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class RepairStarted:
+    """The engineer began channel-repairing a damaged facility."""
+
+    kind: RepairTargetKind
+    turret_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class RepairStopped:
+    """The engineer's channel-repair ended."""
+
+    kind: RepairTargetKind
+    turret_id: int | None
 
 
 GameEvent = (
@@ -146,4 +211,12 @@ GameEvent = (
     | PlayerRevived
     | ShieldBlocked
     | GeneratorDamaged
+    | TurretPlaced
+    | TurretPlacementRejected
+    | TurretFired
+    | TurretDamaged
+    | TurretDestroyed
+    | TurretRestored
+    | RepairStarted
+    | RepairStopped
 )
