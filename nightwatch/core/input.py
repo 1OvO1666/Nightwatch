@@ -33,5 +33,6 @@ class InputFrame:
     confirm_pressed: bool = False
     cancel_pressed: bool = False
     pause_pressed: bool = False
+    mute_pressed: bool = False
     menu_previous_pressed: bool = False
     menu_next_pressed: bool = False

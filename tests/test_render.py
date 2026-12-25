@@ -34,7 +34,7 @@ def frame_bytes(surface: pygame.Surface) -> bytes:
     return pygame.image.tobytes(surface, "RGB")
 
 
-def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
+def test_title_copy_names_the_game_and_lists_the_complete_controls() -> None:
     assert GAME_TITLE == "守夜人 / Nightwatch"
     assert WINDOW_SIZE == (1280, 720)
 
@@ -49,6 +49,7 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
         "R",
         "P",
         "Esc",
+        "M",
     }
     assert "开始" in controls["Enter"]
     assert "工程师" in controls["Enter"]
@@ -65,6 +66,13 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert "工程师" in controls["R"]
     assert "暂停" in controls["P"]
     assert "标题" in controls["Esc"]
+    assert "静音" in controls["M"]
+    assert "目录" in controls["Enter"]
+    assert "目录" in controls["W A S D"]
+    assert "目录" in controls["空格"]
+    assert "目录" in controls["方向键"]
+    assert "关闭" in controls["E"]
+    assert "关闭" in controls["Esc"]
 
     pause_controls = {hint.keys: hint.action for hint in PAUSE_CONTROLS}
     assert set(pause_controls) == set(controls)
@@ -74,6 +82,8 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert "Shift" in pause_controls
     assert "E" in pause_controls
     assert "目录" in pause_controls["E"]
+    assert "M" in pause_controls
+    assert "静音" in pause_controls["M"]
     assert "R" in pause_controls
     assert "放置炮塔" in pause_controls["R"]
     assert "继续" in pause_controls["P"]
@@ -438,3 +448,115 @@ def test_renderer_draws_the_catalogue_highlight_levels_prices_feedback_and_readi
         replace(opened, engineer=replace(opened.engineer, ready=True))
     )
     assert frame_bytes(surface) != guard_ready_frame
+
+
+def test_renderer_shows_mute_status_on_title_and_pause_only() -> None:
+    session = GameSession()
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    title = session.snapshot
+
+    renderer.draw(title, muted=False)
+    title_unmuted = frame_bytes(surface)
+    renderer.draw(title, muted=True)
+    title_muted = frame_bytes(surface)
+    assert title_muted != title_unmuted
+    assert session.snapshot == title
+
+    session.step(InputFrame(confirm_pressed=True))
+    surface_frame = replace(session.snapshot, spawn_warnings=(), spawn_queue=())
+    renderer.draw(surface_frame, muted=False)
+    playing_unmuted = frame_bytes(surface)
+    renderer.draw(surface_frame, muted=True)
+    assert frame_bytes(surface) == playing_unmuted
+
+    session.step(InputFrame(pause_pressed=True))
+    renderer.draw(session.snapshot, muted=False)
+    pause_unmuted = frame_bytes(surface)
+    renderer.draw(session.snapshot, muted=True)
+    pause_muted = frame_bytes(surface)
+    assert pause_muted != pause_unmuted
+    assert session.snapshot.phase is Phase.PAUSED
+
+
+def test_renderer_distinguishes_shield_states_guidance_and_defeat_reasons() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(session.snapshot, spawn_warnings=(), spawn_queue=())
+
+    renderer.draw(base)
+    ready_frame = frame_bytes(surface)
+
+    renderer.draw(
+        replace(base, guard=replace(base.guard, shield_cooldown_ticks=80))
+    )
+    cooldown_frame = frame_bytes(surface)
+    assert cooldown_frame != ready_frame
+
+    renderer.draw(
+        replace(
+            base,
+            guard=replace(
+                base.guard, shield_active=True, shield_remaining_ticks=90
+            ),
+        )
+    )
+    active_frame = frame_bytes(surface)
+    assert active_frame != ready_frame
+    assert active_frame != cooldown_frame
+
+    channel = RepairChannelSnapshot(
+        kind=RepairTargetKind.GENERATOR, ticks=10
+    )
+    renderer.draw(
+        replace(
+            base,
+            engineer=replace(base.engineer, repair_channel=channel),
+        )
+    )
+    repair_frame = frame_bytes(surface)
+    assert repair_frame != ready_frame
+
+    renderer.draw(
+        replace(
+            base,
+            guard=replace(
+                base.guard,
+                health=0,
+                downed=True,
+                downed_remaining_ticks=150,
+                revive_progress_ticks=45,
+            ),
+        )
+    )
+    revive_frame = frame_bytes(surface)
+    assert revive_frame != ready_frame
+
+    generator_defeat = replace(
+        base,
+        phase=Phase.DEFEAT,
+        generator=replace(base.generator, health=0),
+    )
+    renderer.draw(generator_defeat)
+    generator_defeat_frame = frame_bytes(surface)
+
+    both_downed = replace(
+        base,
+        phase=Phase.DEFEAT,
+        guard=replace(base.guard, health=0, downed=True),
+        engineer=replace(base.engineer, health=0, downed=True),
+    )
+    renderer.draw(both_downed)
+    both_downed_frame = frame_bytes(surface)
+    assert both_downed_frame != generator_defeat_frame
+
+    single_down = replace(
+        base,
+        phase=Phase.DEFEAT,
+        guard=replace(base.guard, health=0, downed=True),
+    )
+    renderer.draw(single_down)
+    assert frame_bytes(surface) != generator_defeat_frame
+    assert frame_bytes(surface) != both_downed_frame

@@ -1,15 +1,25 @@
 import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 import pygame
 
+from nightwatch.audio import AudioPlayer, SOUND_NAMES
 from nightwatch.app import FPS, GameApp
 from nightwatch.core import FIXED_DT, Phase
 
 
 def post_key(key: int) -> None:
     pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+
+
+class FakeSound:
+    def __init__(self) -> None:
+        self.plays = 0
+
+    def play(self) -> None:
+        self.plays += 1
 
 
 def test_headless_app_opens_a_1280x720_window_and_enters_the_field_on_enter() -> None:
@@ -72,5 +82,144 @@ def test_headless_app_treats_pause_presses_as_single_step_edges() -> None:
 
         app.advance(FIXED_DT)
         assert app.session.snapshot.tick == paused.tick + 1
+    finally:
+        pygame.quit()
+
+
+def test_headless_app_m_mutes_only_in_title_or_pause_without_changing_snapshot() -> None:
+    app = GameApp()
+    try:
+        assert app.audio.muted is False
+        title = app.session.snapshot
+
+        post_key(pygame.K_m)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.audio.muted is True
+        assert app.session.snapshot == title
+
+        post_key(pygame.K_m)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.audio.muted is False
+
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+        before = app.session.snapshot
+
+        post_key(pygame.K_m)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.audio.muted is False
+        assert app.session.snapshot.tick == before.tick + 1
+
+        post_key(pygame.K_p)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        paused = app.session.snapshot
+        assert paused.phase is Phase.PAUSED
+
+        post_key(pygame.K_m)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.audio.muted is True
+        assert app.session.snapshot == paused
+
+        post_key(pygame.K_p)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+        assert app.audio.muted is True
+    finally:
+        pygame.quit()
+
+
+def test_headless_app_restarts_with_sound_unmuted() -> None:
+    app = GameApp()
+    try:
+        app.audio.toggle_mute()
+        assert app.audio.muted is True
+    finally:
+        pygame.quit()
+
+    restarted = GameApp()
+    try:
+        assert restarted.audio.muted is False
+    finally:
+        pygame.quit()
+
+
+def test_headless_app_routes_domain_events_to_audio_and_respects_its_mute() -> None:
+    app = GameApp()
+    try:
+        sounds = {name: FakeSound() for name in SOUND_NAMES}
+        app.audio = AudioPlayer(sounds=sounds)
+
+        post_key(pygame.K_m)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.audio.muted is True
+
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert sounds["pulse"].plays == 0
+
+        post_key(pygame.K_p)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PAUSED
+        post_key(pygame.K_m)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.audio.muted is False
+
+        post_key(pygame.K_p)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        post_key(pygame.K_SPACE)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert sounds["slash"].plays == 1
+
+        for _ in range(25):
+            app.advance(FIXED_DT)
+        assert app.session.snapshot.engineer.attack_cooldown_ticks == 0
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert sounds["pulse"].plays == 1
+    finally:
+        pygame.quit()
+
+
+def test_m_uses_the_phase_left_by_earlier_edges_in_the_same_frame() -> None:
+    app = GameApp()
+    try:
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+
+        post_key(pygame.K_p)
+        post_key(pygame.K_m)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PAUSED
+        assert app.audio.muted is True
+
+        post_key(pygame.K_p)
+        post_key(pygame.K_m)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+        assert app.audio.muted is True
     finally:
         pygame.quit()

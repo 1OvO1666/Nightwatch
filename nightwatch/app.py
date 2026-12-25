@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import pygame
 
-from .core import FIXED_DT, GameSession
+from .audio import AudioPlayer
+from .core import FIXED_DT, GameSession, Phase
 from .keyboard import KeyboardInput
 from .render import GAME_TITLE, WINDOW_SIZE, Renderer
 
@@ -29,6 +30,7 @@ class GameApp:
         self.session = GameSession()
         self.keyboard = KeyboardInput()
         self.renderer = Renderer(self.screen)
+        self.audio = AudioPlayer()
         self._accumulator = 0.0
         self._running = True
         self.draw()
@@ -61,10 +63,18 @@ class GameApp:
                 first_step = False
             else:
                 frame = self.keyboard.held_frame(held)
-            self.session.step(frame)
+            result = self.session.step(frame)
+            if frame.mute_pressed and result.snapshot.phase in (
+                Phase.TITLE,
+                Phase.PAUSED,
+            ):
+                self.audio.toggle_mute()
+            self.audio.play_events(result.events)
 
     def draw(self) -> None:
-        self.renderer.draw(self.session.snapshot)
+        self.renderer.draw(
+            self.session.snapshot, muted=self.audio.muted
+        )
         pygame.display.flip()
 
     def run(self, *, max_frames: int | None = None) -> None:

@@ -125,3 +125,14 @@ def test_w_s_and_both_arrow_keys_drive_the_shared_catalogue_highlight() -> None:
             else "menu_previous_pressed"
         )
         assert getattr(frame, other_field) is False
+
+
+def test_m_maps_to_a_single_step_mute_edge() -> None:
+    keyboard = KeyboardInput()
+    press(keyboard, pygame.K_m)
+
+    frame = keyboard.consume_frame(held())
+    assert frame.mute_pressed is True
+
+    following = keyboard.consume_frame(held())
+    assert following.mute_pressed is False

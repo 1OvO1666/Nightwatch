@@ -32,6 +32,7 @@ class _PendingEdges:
     confirm: bool = False
     cancel: bool = False
     pause: bool = False
+    mute: bool = False
     menu_previous: bool = False
     menu_next: bool = False
 
@@ -66,6 +67,8 @@ class KeyboardInput:
             pending.cancel = True
         elif key == pygame.K_p:
             pending.pause = True
+        elif key == pygame.K_m:
+            pending.mute = True
         elif key == pygame.K_SPACE:
             pending.guard_attack = True
         elif key == pygame.K_e:
@@ -123,6 +126,7 @@ class KeyboardInput:
             confirm_pressed=edges.confirm,
             cancel_pressed=edges.cancel,
             pause_pressed=edges.pause,
+            mute_pressed=edges.mute,
             menu_previous_pressed=edges.menu_previous,
             menu_next_pressed=edges.menu_next,
         )

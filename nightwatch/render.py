@@ -24,10 +24,12 @@ from .core import (
     PlacementFailure,
     PlayerSnapshot,
     ProjectileSnapshot,
+    RepairChannelSnapshot,
     RepairTargetKind,
     Role,
     SpawnWarning,
     TurretSnapshot,
+    UpgradeKind,
     UpgradeOwner,
     Vec2,
 )
@@ -43,6 +45,7 @@ from .core.data import (
     UPGRADES_BY_KIND,
     UPGRADE_MAX_LEVEL,
     REVIVE_TICKS,
+    guard_shield_duration_ticks,
 )
 
 WINDOW_SIZE = (int(FIELD_WIDTH), int(FIELD_HEIGHT))
@@ -59,27 +62,29 @@ class ControlHint:
 
 
 TITLE_CONTROLS = (
-    ControlHint("Enter", "开始守夜 / 工程师脉冲与就绪"),
-    ControlHint("W A S D", "守卫移动"),
-    ControlHint("空格", "守卫挥砍 / 整备时就绪"),
-    ControlHint("方向键", "工程师移动"),
+    ControlHint("Enter", "开始守夜 · 工程师脉冲 / 就绪 / 目录购买"),
+    ControlHint("W A S D", "守卫移动 · 目录上下移动"),
+    ControlHint("空格", "守卫挥砍 / 就绪 / 目录购买"),
+    ControlHint("方向键", "工程师移动 · 目录上下移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "按住救援 / 修理 / 短按开目录"),
+    ControlHint("E", "救援 / 修理 · 整备短按开目录 / 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("P", "暂停 / 继续"),
-    ControlHint("Esc", "暂停时返回标题"),
+    ControlHint("Esc", "暂停或结算返回标题 · 目录中关闭"),
+    ControlHint("M", "静音 / 取消静音（标题与暂停）"),
 )
 
 PAUSE_CONTROLS = (
     ControlHint("P", "继续守夜"),
     ControlHint("Esc", "返回标题"),
-    ControlHint("W A S D", "守卫移动"),
-    ControlHint("空格", "守卫挥砍 / 整备时就绪"),
-    ControlHint("方向键", "工程师移动"),
+    ControlHint("M", "静音 / 取消静音"),
+    ControlHint("Enter", "工程师脉冲 / 就绪 / 目录购买"),
+    ControlHint("W A S D", "守卫移动 · 目录上下移动"),
+    ControlHint("空格", "守卫挥砍 / 就绪 / 目录购买"),
+    ControlHint("方向键", "工程师移动 · 目录上下移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "按住救援 / 修理 / 短按开目录"),
+    ControlHint("E", "救援 / 修理 · 整备短按开目录 / 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
-    ControlHint("Enter", "工程师脉冲与就绪"),
 )
 
 RESULT_CONTROLS = (
@@ -186,6 +191,9 @@ CATALOGUE_OWNER_LABELS = {
     UpgradeOwner.SHARED: "共同",
 }
 CATALOGUE_FEEDBACK_TEXT = (255, 176, 150)
+
+STATUS_CHIP_FILL = (8, 15, 30, 216)
+STATUS_CHIP_EDGE = (52, 76, 116)
 
 FACING_MARK = (252, 246, 228)
 
@@ -299,6 +307,30 @@ def _catalogue_failure_text(
     raise ValueError(f"unknown catalogue failure: {failure!r}")
 
 
+def _repair_target_info(
+    snapshot: GameSnapshot, channel: RepairChannelSnapshot
+) -> tuple[Vec2, float, int, str] | None:
+    if channel.kind is RepairTargetKind.GENERATOR:
+        generator = snapshot.generator
+        return (
+            generator.position,
+            generator.health,
+            generator.max_health,
+            "发电机",
+        )
+    turret = next(
+        (
+            candidate
+            for candidate in snapshot.turrets
+            if candidate.turret_id == channel.turret_id
+        ),
+        None,
+    )
+    if turret is None:
+        return None
+    return turret.position, turret.health, turret.max_health, "炮塔"
+
+
 # ---------------------------------------------------------------------------
 # Renderer
 # ---------------------------------------------------------------------------
@@ -312,10 +344,12 @@ class Renderer:
         self._fonts = _Fonts()
         self._title_background = self._build_title_background()
         self._stage_background = self._build_stage_background()
+        self._muted = False
 
     # -- public API --------------------------------------------------------
 
-    def draw(self, snapshot: GameSnapshot) -> None:
+    def draw(self, snapshot: GameSnapshot, *, muted: bool = False) -> None:
+        self._muted = muted
         if snapshot.phase is Phase.TITLE:
             self._draw_title()
             return
@@ -415,12 +449,27 @@ class Renderer:
         self._text(GAME_TITLE, 84, TITLE_GOLD, (640.0, 120.0), bold=True)
         self._text(TITLE_SUBTITLE, 26, BODY_TEXT, (640.0, 193.0))
 
-        panel = pygame.Rect(350, 230, 580, 456)
+        panel = pygame.Rect(230, 218, 820, 476)
         self._draw_panel(panel)
 
-        self._text("当前已实现的操作", 22, ACCENT_GOLD, (640.0, 262.0), bold=True)
-        self._draw_control_rows(TITLE_CONTROLS, start_y=300.0, row_height=36.0)
-        self._text(TITLE_TAGLINE, 18, MUTED_TEXT, (640.0, 646.0))
+        self._text(
+            "完整键位",
+            22,
+            ACCENT_GOLD,
+            (262.0, 248.0),
+            anchor="midleft",
+            bold=True,
+        )
+        self._draw_mute_status((1018.0, 248.0))
+        self._draw_control_rows(
+            TITLE_CONTROLS,
+            start_y=282.0,
+            row_height=36.0,
+            key_right=436.0,
+            text_left=466.0,
+            action_size=20,
+        )
+        self._text(TITLE_TAGLINE, 18, MUTED_TEXT, (640.0, 662.0))
 
     def _draw_panel(self, rect: pygame.Rect) -> None:
         shadow = pygame.Rect(rect.x + 6, rect.y + 8, rect.width, rect.height)
@@ -436,21 +485,59 @@ class Renderer:
         *,
         start_y: float,
         row_height: float,
+        key_right: float = 602.0,
+        text_left: float = 636.0,
+        key_size: int = 19,
+        action_size: int = 22,
     ) -> None:
         for index, hint in enumerate(controls):
             y = round(start_y + index * row_height)
             key_colour = ACCENT_BLUE if index == 0 else KEY_TEXT
-            key_image = self._font(19, True).render(hint.keys, True, key_colour)
-            pill = key_image.get_rect(midright=(602, y)).inflate(24, 10)
+            key_image = self._font(key_size, True).render(
+                hint.keys, True, key_colour
+            )
+            pill = key_image.get_rect(
+                midright=(round(key_right), y)
+            ).inflate(24, 10)
             pygame.draw.rect(self.surface, KEY_PILL_FILL, pill, border_radius=8)
             pygame.draw.rect(self.surface, KEY_PILL_EDGE, pill, width=1, border_radius=8)
             self.surface.blit(key_image, key_image.get_rect(center=pill.center))
-            self._text(hint.action, 22, BODY_TEXT, (636.0, y), anchor="midleft")
+            self._text(
+                hint.action,
+                action_size,
+                BODY_TEXT,
+                (text_left, y),
+                anchor="midleft",
+            )
+
+    def _draw_mute_status(
+        self,
+        position: tuple[float, float],
+        *,
+        anchor: str = "midright",
+    ) -> None:
+        if self._muted:
+            text = "声音：静音中（M 开启）"
+            colour = WARNING_COLOUR
+        else:
+            text = "声音：开启（M 静音）"
+            colour = READY_COLOUR
+        self._text(
+            text,
+            17,
+            colour,
+            position,
+            anchor=anchor,
+            bold=True,
+        )
 
     # -- field -------------------------------------------------------------
 
     def _draw_field(self, snapshot: GameSnapshot) -> None:
         self.surface.blit(self._stage_background, (0, 0))
+        shield_max_ticks = guard_shield_duration_ticks(
+            snapshot.upgrade_level(UpgradeKind.GUARD_SHIELD_DURATION)
+        )
         self._draw_generator(snapshot.generator)
         for turret in snapshot.turrets:
             self._draw_turret(turret)
@@ -461,9 +548,10 @@ class Renderer:
         for projectile in snapshot.projectiles:
             self._draw_projectile(projectile)
         for player in snapshot.players:
-            self._draw_player(player)
+            self._draw_player(player, shield_max_ticks=shield_max_ticks)
         self._draw_repair_channels(snapshot)
         self._draw_hud(snapshot)
+        self._draw_status_chips(snapshot)
         self._draw_placement_feedback(snapshot)
 
     def _draw_generator(self, generator: GeneratorSnapshot) -> None:
@@ -595,26 +683,16 @@ class Renderer:
             channel = player.repair_channel
             if channel is None:
                 continue
-            if channel.kind is RepairTargetKind.GENERATOR:
-                target_position = snapshot.generator.position
-                target_health = snapshot.generator.health
-                target_max_health = snapshot.generator.max_health
-                label = "修理中 · 发电机"
-            else:
-                turret = next(
-                    (
-                        candidate
-                        for candidate in snapshot.turrets
-                        if candidate.turret_id == channel.turret_id
-                    ),
-                    None,
-                )
-                if turret is None:
-                    continue
-                target_position = turret.position
-                target_health = turret.health
-                target_max_health = turret.max_health
-                label = "修理中 · 炮塔"
+            target = _repair_target_info(snapshot, channel)
+            if target is None:
+                continue
+            (
+                target_position,
+                target_health,
+                target_max_health,
+                target_label,
+            ) = target
+            label = f"修理中 · {target_label}"
 
             start = (round(player.position.x), round(player.position.y))
             end = (round(target_position.x), round(target_position.y))
@@ -670,13 +748,18 @@ class Renderer:
         )
         self.surface.blit(image, rect)
 
-    def _draw_player(self, player: PlayerSnapshot) -> None:
+    def _draw_player(
+        self,
+        player: PlayerSnapshot,
+        *,
+        shield_max_ticks: int = GUARD_SHIELD_DURATION_TICKS,
+    ) -> None:
         if player.downed:
             self._draw_downed_player(player)
             return
         self._draw_player_shape(player.role, player.position, player.facing, player.radius)
         if player.shield_active:
-            self._draw_shield(player)
+            self._draw_shield(player, shield_max_ticks)
         elif player.shield_cooldown_ticks > 0:
             _health_bar(
                 self.surface,
@@ -758,7 +841,9 @@ class Renderer:
             bold=True,
         )
 
-    def _draw_shield(self, player: PlayerSnapshot) -> None:
+    def _draw_shield(
+        self, player: PlayerSnapshot, max_ticks: int = GUARD_SHIELD_DURATION_TICKS
+    ) -> None:
         cx = round(player.position.x)
         cy = round(player.position.y)
         radius = round(player.radius) + 12
@@ -779,7 +864,7 @@ class Renderer:
             2 * player.radius + 16,
             4,
             player.shield_remaining_ticks,
-            GUARD_SHIELD_DURATION_TICKS,
+            max_ticks,
             SHIELD_BAR_FILL,
         )
 
@@ -866,6 +951,14 @@ class Renderer:
                 enemy.max_health,
                 CRAWLER_BAR_FILL,
             )
+        self._text(
+            "爬行者",
+            13,
+            CRAWLER_OUTLINE,
+            (cx, cy + r + 7),
+            anchor="midtop",
+            bold=True,
+        )
 
     def _draw_charger(self, enemy: EnemySnapshot) -> None:
         cx = round(enemy.position.x)
@@ -960,7 +1053,7 @@ class Renderer:
             _health_bar(
                 self.surface,
                 cx - r - 8,
-                cy + r + 10,
+                cy + r + 24,
                 2 * r + 16,
                 4,
                 enemy.health,
@@ -975,6 +1068,14 @@ class Renderer:
                 (cx, cy - r - 24),
                 bold=True,
             )
+        self._text(
+            "冲锋者",
+            13,
+            CHARGER_OUTLINE,
+            (cx, cy + r + 7),
+            anchor="midtop",
+            bold=True,
+        )
 
     def _draw_bloater(self, enemy: EnemySnapshot) -> None:
         cx = round(enemy.position.x)
@@ -1084,13 +1185,13 @@ class Renderer:
         centre = (round(x), round(y))
         if warning.kind is EnemyKind.CHARGER:
             colour = CHARGER_OUTLINE
-            label = "冲锋"
+            label = "冲锋者"
         elif warning.kind is EnemyKind.BLOATER:
             colour = BLOATER_OUTLINE
-            label = "爆破"
+            label = "爆破者"
         else:
             colour = WARNING_COLOUR
-            label = "来袭"
+            label = "爬行者"
         pygame.draw.circle(self.surface, colour, centre, radius, width=2)
         pygame.draw.circle(self.surface, colour, centre, 3)
         pygame.draw.line(
@@ -1209,6 +1310,94 @@ class Renderer:
         )
 
         self._text("P 暂停", 18, MUTED_TEXT, (width - 24.0, 696.0), anchor="midright")
+
+    def _draw_status_chip(
+        self,
+        text: str,
+        x: float,
+        y: float,
+        colour: tuple[int, int, int],
+    ) -> float:
+        image = self._font(15, True).render(text, True, colour)
+        rect = image.get_rect()
+        panel = rect.inflate(22, 10)
+        panel.midleft = (round(x), round(y))
+        background = pygame.Surface(panel.size, pygame.SRCALPHA)
+        pygame.draw.rect(
+            background,
+            STATUS_CHIP_FILL,
+            background.get_rect(),
+            border_radius=9,
+        )
+        self.surface.blit(background, panel.topleft)
+        pygame.draw.rect(
+            self.surface,
+            STATUS_CHIP_EDGE,
+            panel,
+            width=1,
+            border_radius=9,
+        )
+        self.surface.blit(image, image.get_rect(center=panel.center))
+        return float(panel.right + 8)
+
+    def _draw_status_chips(self, snapshot: GameSnapshot) -> None:
+        # Below the top-edge spawn warnings (their kind label ends near y=125).
+        y = 142.0
+        x = 10.0
+
+        guard = snapshot.guard
+        if guard.downed:
+            shield_text = "举盾：倒地"
+            shield_colour = DEFEAT_COLOUR
+        elif guard.shield_active:
+            shield_text = (
+                f"举盾：使用中 {guard.shield_remaining_ticks / FIXED_FPS:.1f} 秒"
+            )
+            shield_colour = SHIELD_BAR_FILL
+        elif guard.shield_cooldown_ticks > 0:
+            shield_text = (
+                f"举盾：冷却 {guard.shield_cooldown_ticks / FIXED_FPS:.1f} 秒"
+            )
+            shield_colour = NOT_READY_COLOUR
+        else:
+            shield_text = "举盾：可用"
+            shield_colour = READY_COLOUR
+        x = self._draw_status_chip(shield_text, x, y, shield_colour)
+
+        channel = snapshot.engineer.repair_channel
+        if channel is not None:
+            target = _repair_target_info(snapshot, channel)
+            if target is not None:
+                _, target_health, target_max, target_label = target
+                percent = (
+                    0
+                    if target_max <= 0
+                    else round(100 * target_health / target_max)
+                )
+                x = self._draw_status_chip(
+                    f"修理 {target_label} {percent}%",
+                    x,
+                    y,
+                    REPAIR_LABEL,
+                )
+
+        for player in snapshot.players:
+            if not player.downed:
+                continue
+            role_label = "守卫" if player.role is Role.GUARD else "工程师"
+            if player.revive_progress_ticks > 0:
+                percent = round(
+                    100 * player.revive_progress_ticks / REVIVE_TICKS
+                )
+                text = f"救援 {role_label} {percent}%"
+                colour = REVIVE_BAR_FILL
+            else:
+                text = (
+                    f"倒地 {role_label} "
+                    f"{player.downed_remaining_ticks / FIXED_FPS:.1f} 秒"
+                )
+                colour = DEFEAT_COLOUR
+            x = self._draw_status_chip(text, x, y, colour)
 
     # -- pause -------------------------------------------------------------
 
@@ -1333,7 +1522,7 @@ class Renderer:
                 bold=selected,
             )
             self._text(
-                f"Lv {level} / {UPGRADE_MAX_LEVEL}",
+                f"等级 {level} / {UPGRADE_MAX_LEVEL}",
                 16,
                 BODY_TEXT,
                 (420.0, top + 20.0),
@@ -1446,7 +1635,17 @@ class Renderer:
             summary = f"第 {snapshot.wave_count} 波已清空 · 齿轮 {snapshot.scrap}"
         else:
             self._text("守夜失败", 56, DEFEAT_COLOUR, (640.0, 214.0), bold=True)
-            self._text("发电机已被摧毁", 24, BODY_TEXT, (640.0, 276.0))
+            if snapshot.generator.health <= 0:
+                reason = "发电机已被摧毁"
+            elif snapshot.guard.downed and snapshot.engineer.downed:
+                reason = "两名玩家同时倒地"
+            elif snapshot.guard.downed:
+                reason = "守卫倒地出局"
+            elif snapshot.engineer.downed:
+                reason = "工程师倒地出局"
+            else:
+                reason = "守夜失败"
+            self._text(reason, 24, BODY_TEXT, (640.0, 276.0))
             summary = f"止步第 {snapshot.wave} 波 · 齿轮 {snapshot.scrap}"
         self._text(summary, 20, MUTED_TEXT, (640.0, 316.0))
         self._draw_control_rows(RESULT_CONTROLS, start_y=382.0, row_height=48.0)
@@ -1457,11 +1656,30 @@ class Renderer:
         veil.fill((3, 7, 17, 176))
         self.surface.blit(veil, (0, 0))
 
-        panel = pygame.Rect(380, 120, 520, 480)
+        panel = pygame.Rect(230, 70, 820, 620)
         self._draw_panel(panel)
-        self._text("已暂停", 56, TITLE_GOLD, (640.0, 170.0), bold=True)
-        self._text("规则模拟已冻结", 20, MUTED_TEXT, (640.0, 218.0))
-        self._draw_control_rows(PAUSE_CONTROLS, start_y=260.0, row_height=38.0)
+        self._text("已暂停", 52, TITLE_GOLD, (640.0, 112.0), bold=True)
+        self._text(
+            "规则模拟已冻结 · 完整键位",
+            20,
+            MUTED_TEXT,
+            (640.0, 156.0),
+        )
+        self._draw_mute_status((640.0, 184.0), anchor="center")
+        self._draw_control_rows(
+            PAUSE_CONTROLS,
+            start_y=222.0,
+            row_height=42.0,
+            key_right=436.0,
+            text_left=466.0,
+            action_size=20,
+        )
+        self._text(
+            "静音只在本次运行内保持，不写入设置文件",
+            15,
+            MUTED_TEXT,
+            (640.0, 656.0),
+        )
 
         hint = pygame.Surface((width, height), pygame.SRCALPHA)
         pygame.draw.rect(hint, PANEL_GLOW, panel, width=1, border_radius=18)
