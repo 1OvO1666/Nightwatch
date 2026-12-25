@@ -330,6 +330,13 @@ def test_buying_in_a_combat_catalogue_is_rejected_with_a_friendly_reminder(
         isinstance(event, UpgradePurchased) for event in result.events
     )
 
+    later = session.step().snapshot
+    assert later.catalogue_feedback is not None
+    assert (
+        later.catalogue_feedback.remaining_ticks
+        == snapshot.catalogue_feedback.remaining_ticks - 1
+    )
+
 
 def test_a_combat_catalogue_locks_players_but_the_wave_keeps_running(
     intermission_after_wave_five,

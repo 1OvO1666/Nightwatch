@@ -311,6 +311,7 @@ def _advance_world(
     events: list[GameEvent] = []
     snapshot = _tick_slash_effect(snapshot)
     snapshot = _tick_turret_shots(snapshot)
+    snapshot = _tick_catalogue_feedback(snapshot)
 
     if snapshot.catalogue_open:
         # The catalogue takes the players' input, not the night: the wave
