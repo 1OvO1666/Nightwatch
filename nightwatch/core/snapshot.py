@@ -41,6 +41,7 @@ class PlacementFailure(Enum):
 class CatalogueFailure(Enum):
     """Why the highlighted upgrade could not be bought."""
 
+    NOT_INTERMISSION = "not_intermission"
     WRONG_ROLE = "wrong_role"
     MAX_LEVEL = "max_level"
     PREREQUISITE = "prerequisite"

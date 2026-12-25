@@ -299,6 +299,11 @@ def _advance_players(
     )
 
 
+def _idle_frame(frame: InputFrame) -> InputFrame:
+    """Neutral player input used while the catalogue holds their attention."""
+    return InputFrame(guard=PlayerInput(shield_held=frame.guard.shield_held))
+
+
 def _advance_world(
     snapshot: GameSnapshot, frame: InputFrame
 ) -> tuple[GameSnapshot, list[GameEvent]]:
@@ -306,7 +311,43 @@ def _advance_world(
     events: list[GameEvent] = []
     snapshot = _tick_slash_effect(snapshot)
     snapshot = _tick_turret_shots(snapshot)
-    anchored_roles, repair_target = _resolve_channels(snapshot, frame)
+
+    if snapshot.catalogue_open:
+        # The catalogue takes the players' input, not the night: the wave
+        # keeps running while they browse.
+        snapshot = _advance_open_catalogue(snapshot, frame, events)
+        snapshot = _advance_world_tick(
+            snapshot, _idle_frame(frame), events, allow_repair=False
+        )
+        return snapshot, events
+
+    snapshot, hold_events, opened = _advance_catalogue_hold(snapshot, frame)
+    events.extend(hold_events)
+    if opened:
+        snapshot = _advance_world_tick(
+            snapshot, _idle_frame(frame), events, allow_repair=False
+        )
+        return snapshot, events
+
+    snapshot = _advance_world_tick(
+        snapshot,
+        frame,
+        events,
+        allow_repair=snapshot.engineer_long_press,
+    )
+    return snapshot, events
+
+
+def _advance_world_tick(
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    events: list[GameEvent],
+    *,
+    allow_repair: bool,
+) -> GameSnapshot:
+    anchored_roles, repair_target = _resolve_channels(
+        snapshot, frame, allow_repair=allow_repair
+    )
     guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
         snapshot,
@@ -338,7 +379,7 @@ def _advance_world(
     snapshot = _advance_repair(snapshot, repair_target, events)
     snapshot, outcome_events = _resolve_outcome(snapshot)
     events.extend(outcome_events)
-    return snapshot, events
+    return snapshot
 
 
 def _begin_wave(snapshot: GameSnapshot, wave: int) -> GameSnapshot:
@@ -775,15 +816,6 @@ def _tick_catalogue_feedback(snapshot: GameSnapshot) -> GameSnapshot:
     )
 
 
-def _engineer_is_at_generator(snapshot: GameSnapshot) -> bool:
-    engineer = snapshot.engineer
-    return (
-        not engineer.downed
-        and (engineer.position - snapshot.generator.position).length()
-        <= GENERATOR_REPAIR_RANGE
-    )
-
-
 def _buyer_may_buy(owner: UpgradeOwner, buyer: Role) -> bool:
     if owner is UpgradeOwner.SHARED:
         return True
@@ -797,6 +829,8 @@ def _buyer_may_buy(owner: UpgradeOwner, buyer: Role) -> bool:
 def _purchase_failure(
     snapshot: GameSnapshot, buyer: Role, kind: UpgradeKind
 ) -> CatalogueFailure | None:
+    if snapshot.phase is not Phase.INTERMISSION:
+        return CatalogueFailure.NOT_INTERMISSION
     definition = UPGRADES_BY_KIND[kind]
     level = snapshot.upgrade_level(kind)
     if not _buyer_may_buy(definition.owner, buyer):
@@ -859,11 +893,13 @@ def _attempt_purchase(
 def _advance_catalogue_hold(
     snapshot: GameSnapshot, frame: InputFrame
 ) -> tuple[GameSnapshot, list[GameEvent], bool]:
-    """Advance the intermission E press that tells a tap from a long hold."""
+    """Advance the engineer's E press: a tap opens the catalogue, a long
+    hold becomes a repair (or revive) request."""
     engineer_input = frame.engineer
     held = engineer_input.interact_held
-    eligible = _engineer_is_at_generator(snapshot) and (
-        Role.ENGINEER not in _revive_channelers(snapshot, frame)
+    eligible = (
+        not snapshot.engineer.downed
+        and Role.ENGINEER not in _revive_channelers(snapshot, frame)
     )
     hold_ticks = snapshot.engineer_hold_ticks
     long_press = snapshot.engineer_long_press
@@ -1048,12 +1084,9 @@ def _advance_intermission(
         )
         return snapshot, events
 
-    # Next to the generator, E first distinguishes a tap from a 0.25 s hold:
-    # repair cannot start until the current press has reached the hold state.
-    allow_repair = not snapshot.engineer_hold_consumed and (
-        not _engineer_is_at_generator(snapshot)
-        or snapshot.engineer_long_press
-    )
+    # E first distinguishes a tap from a 0.25 s hold: repair cannot start
+    # until the current press has reached the hold state.
+    allow_repair = snapshot.engineer_long_press
     anchored_roles, repair_target = _resolve_channels(
         snapshot, frame, allow_repair=allow_repair
     )

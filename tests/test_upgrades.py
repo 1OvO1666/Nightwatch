@@ -239,7 +239,7 @@ def test_engineer_taps_e_near_the_generator_to_open_the_catalogue() -> None:
     assert any(isinstance(event, CatalogueOpened) for event in result.events)
 
 
-def test_tapping_e_far_from_the_generator_does_not_open_the_catalogue() -> None:
+def test_tapping_e_far_from_the_generator_opens_the_catalogue() -> None:
     session = start_session()
     clear_wave_one(session)
     assert session.snapshot.phase is Phase.INTERMISSION
@@ -251,8 +251,8 @@ def test_tapping_e_far_from_the_generator_does_not_open_the_catalogue() -> None:
 
     result = tap_e(session)
 
-    assert result.snapshot.catalogue_open is False
-    assert not any(isinstance(event, CatalogueOpened) for event in result.events)
+    assert result.snapshot.catalogue_open is True
+    assert any(isinstance(event, CatalogueOpened) for event in result.events)
 
 
 def test_guards_e_tap_near_the_generator_cannot_open_the_catalogue() -> None:
@@ -270,16 +270,92 @@ def test_guards_e_tap_near_the_generator_cannot_open_the_catalogue() -> None:
     assert not any(isinstance(event, CatalogueOpened) for event in result.events)
 
 
-def test_e_tapping_near_the_generator_in_combat_never_opens_the_catalogue() -> None:
+def test_engineer_taps_e_in_combat_to_open_a_view_only_catalogue() -> None:
     session = start_session()
-    move_engineer_to_catalogue_range(session)
     assert session.snapshot.phase is Phase.PLAYING
+    assert (
+        session.snapshot.engineer.position - session.snapshot.generator.position
+    ).length() > 96.0
 
     result = tap_e(session)
 
     assert result.snapshot.phase is Phase.PLAYING
+    assert result.snapshot.catalogue_open is True
+    assert any(isinstance(event, CatalogueOpened) for event in result.events)
+
+
+def test_holding_e_for_a_quarter_second_in_combat_does_not_open_the_catalogue() -> None:
+    session = start_session()
+    assert session.snapshot.phase is Phase.PLAYING
+
+    hold_e_for(session, 15, press=True)
+    result = session.step(
+        InputFrame(engineer=PlayerInput(interact_released=True))
+    )
+
     assert result.snapshot.catalogue_open is False
     assert not any(isinstance(event, CatalogueOpened) for event in result.events)
+
+
+def test_buying_in_a_combat_catalogue_is_rejected_with_a_friendly_reminder(
+    intermission_after_wave_five,
+) -> None:
+    session = deepcopy(intermission_after_wave_five)
+    start_next_wave(session)
+    assert session.snapshot.phase is Phase.PLAYING
+    opened = tap_e(session)
+    assert opened.snapshot.catalogue_open is True
+    before = session.snapshot
+
+    result = buy(session, Role.GUARD)
+    snapshot = result.snapshot
+
+    assert snapshot.phase is Phase.PLAYING
+    assert snapshot.catalogue_open is True
+    assert snapshot.upgrade_levels == before.upgrade_levels
+    assert snapshot.scrap == before.scrap
+    assert snapshot.catalogue_feedback is not None
+    assert (
+        snapshot.catalogue_feedback.failure is CatalogueFailure.NOT_INTERMISSION
+    )
+    rejected = [
+        event
+        for event in result.events
+        if isinstance(event, UpgradePurchaseRejected)
+    ]
+    assert [event.reason for event in rejected] == [
+        CatalogueFailure.NOT_INTERMISSION
+    ]
+    assert not any(
+        isinstance(event, UpgradePurchased) for event in result.events
+    )
+
+
+def test_a_combat_catalogue_locks_players_but_the_wave_keeps_running(
+    intermission_after_wave_five,
+) -> None:
+    session = deepcopy(intermission_after_wave_five)
+    start_next_wave(session)
+    before = tap_e(session).snapshot
+    assert before.catalogue_open is True
+    assert before.phase is Phase.PLAYING
+
+    result = session.step(
+        InputFrame(
+            guard=PlayerInput(move=Vec2(1.0, 0.0), attack_held=True),
+            engineer=PlayerInput(move=Vec2(-1.0, 0.0), attack_held=True),
+        )
+    )
+    snapshot = result.snapshot
+    assert snapshot.catalogue_open is True
+    assert snapshot.guard.position == before.guard.position
+    assert snapshot.engineer.position == before.engineer.position
+    assert snapshot.tick == before.tick + 1
+    assert snapshot.spawn_warnings != before.spawn_warnings
+
+    navigated = session.step(InputFrame(menu_next_pressed=True)).snapshot
+    assert navigated.catalogue_open is True
+    assert navigated.catalogue_highlight is not snapshot.catalogue_highlight
 
 
 def test_releasing_e_after_fourteen_held_ticks_is_a_tap_and_opens_the_catalogue() -> None:
@@ -1006,7 +1082,7 @@ def test_repair_speed_upgrade_also_speeds_up_turret_repair() -> None:
     move_engineer_to(
         session, Vec2(turret.position.x + 60.0, turret.position.y)
     )
-    result = hold_e_for(session, 20, press=True)
+    result = hold_e_for(session, 34, press=True)
     snapshot = result.snapshot
     assert snapshot.engineer.repair_channel is not None
     assert snapshot.engineer.repair_channel.kind is RepairTargetKind.TURRET

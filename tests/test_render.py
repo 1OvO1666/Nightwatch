@@ -20,6 +20,7 @@ from nightwatch.core import (
     RepairTargetKind,
     TurretShotSnapshot,
     UpgradeKind,
+    UpgradeOwner,
     Vec2,
 )
 from nightwatch.core.data import TURRET_SHOT_EFFECT_TICKS
@@ -29,6 +30,7 @@ from nightwatch.render import (
     TITLE_CONTROLS,
     WINDOW_SIZE,
     Renderer,
+    _catalogue_failure_text,
 )
 
 
@@ -575,6 +577,41 @@ def test_renderer_shows_mute_status_on_title_and_pause_only() -> None:
     pause_muted = frame_bytes(surface)
     assert pause_muted != pause_unmuted
     assert session.snapshot.phase is Phase.PAUSED
+
+
+def test_combat_catalogue_failure_explains_that_upgrades_wait_for_the_break() -> None:
+    message = _catalogue_failure_text(
+        CatalogueFailure.NOT_INTERMISSION, UpgradeOwner.SHARED
+    )
+    assert "战斗" in message
+    assert "这一波" in message
+    assert "整备期" in message
+
+
+def test_renderer_draws_the_view_only_catalogue_during_a_combat_wave() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    playing = replace(session.snapshot, spawn_warnings=(), spawn_queue=())
+
+    renderer.draw(playing)
+    plain_frame = frame_bytes(surface)
+    opened = replace(playing, catalogue_open=True)
+    renderer.draw(opened)
+    opened_frame = frame_bytes(surface)
+
+    assert opened_frame != plain_frame
+
+    renderer.draw(
+        replace(
+            opened,
+            catalogue_feedback=CatalogueFeedback(
+                CatalogueFailure.NOT_INTERMISSION, 60
+            ),
+        )
+    )
+    assert frame_bytes(surface) != opened_frame
 
 
 def test_renderer_distinguishes_shield_states_guidance_and_defeat_reasons() -> None:

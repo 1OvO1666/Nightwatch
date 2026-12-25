@@ -398,7 +398,7 @@ def test_a_wreck_can_be_repaired_partially_and_only_returns_to_service_at_full_h
     move_engineer_to(
         session, Vec2(turret.position.x + 90.0, turret.position.y)
     )
-    for _ in range(10):
+    for _ in range(15):
         result = session.step(InputFrame(engineer=PlayerInput(interact_held=True)))
         assert not any(isinstance(e, RepairStarted) for e in result.events)
     assert session.snapshot.turrets[0].health == 0
@@ -408,7 +408,7 @@ def test_a_wreck_can_be_repaired_partially_and_only_returns_to_service_at_full_h
         session, Vec2(turret.position.x + 60.0, turret.position.y)
     )
     events = []
-    for _ in range(20):
+    for _ in range(34):
         result = session.step(InputFrame(engineer=PlayerInput(interact_held=True)))
         events.extend(result.events)
     snapshot = session.snapshot
@@ -435,7 +435,7 @@ def test_a_wreck_can_be_repaired_partially_and_only_returns_to_service_at_full_h
     assert session.snapshot.turrets[0].health == pytest.approx(15.0)
 
     events = []
-    for _ in range(140):
+    for _ in range(154):
         result = session.step(InputFrame(engineer=PlayerInput(interact_held=True)))
         events.extend(result.events)
     snapshot = session.snapshot
@@ -548,7 +548,7 @@ def test_engineer_repairs_the_generator_at_45_hp_per_second_in_the_intermission(
 
     move_engineer_to(session, Vec2(760.0, 360.0))
     out_of_range_health = session.snapshot.generator.health
-    for _ in range(10):
+    for _ in range(15):
         result = session.step(InputFrame(engineer=PlayerInput(interact_held=True)))
         assert not any(isinstance(e, RepairStarted) for e in result.events)
     assert session.snapshot.engineer.repair_channel is None
@@ -801,7 +801,7 @@ def test_partially_repaired_wreck_keeps_its_health_into_the_next_wave() -> None:
     assert turret.health == 0
 
     move_engineer_to(session, Vec2(turret.position.x, turret.position.y + 60.0))
-    for _ in range(20):
+    for _ in range(34):
         result = session.step(InputFrame(engineer=PlayerInput(interact_held=True)))
     assert result.snapshot.turrets[0].health == pytest.approx(15.0)
     assert result.snapshot.turrets[0].wreck is True

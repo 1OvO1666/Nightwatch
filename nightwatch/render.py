@@ -73,7 +73,7 @@ TITLE_CONTROLS = (
     ControlHint("空格", "守卫挥砍 / 就绪 / 目录购买"),
     ControlHint("方向键", "工程师移动 · 目录上下移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "救援 / 修理 · 整备短按开目录 / 目录中关闭"),
+    ControlHint("E", "短按开升级目录 · 按住救援 / 修理 · 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("P", "暂停 / 继续"),
     ControlHint("Esc", "暂停或结算返回标题 · 目录中关闭"),
@@ -89,7 +89,7 @@ PAUSE_CONTROLS = (
     ControlHint("空格", "守卫挥砍 / 就绪 / 目录购买"),
     ControlHint("方向键", "工程师移动 · 目录上下移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "救援 / 修理 · 整备短按开目录 / 目录中关闭"),
+    ControlHint("E", "短按开升级目录 · 按住救援 / 修理 · 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
 )
 
@@ -303,6 +303,8 @@ def _health_bar(
 def _catalogue_failure_text(
     failure: CatalogueFailure, owner: UpgradeOwner
 ) -> str:
+    if failure is CatalogueFailure.NOT_INTERMISSION:
+        return "战斗正酣，先守住这一波；清空后到整备期再强化吧"
     if failure is CatalogueFailure.WRONG_ROLE:
         if owner is UpgradeOwner.GUARD:
             return "不是对应角色（只有守卫可以购买）"
@@ -367,6 +369,8 @@ class Renderer:
         self._draw_field(snapshot)
         if snapshot.phase is Phase.INTERMISSION:
             self._draw_intermission_overlay(snapshot)
+        elif snapshot.phase is Phase.PLAYING and snapshot.catalogue_open:
+            self._draw_catalogue_overlay(snapshot)
         elif snapshot.phase is Phase.VICTORY:
             self._draw_result_overlay(snapshot, victory=True)
         elif snapshot.phase is Phase.DEFEAT:
@@ -1693,8 +1697,12 @@ class Renderer:
         pygame.draw.line(self.surface, PANEL_EDGE, (96, 528), (1184, 528))
         feedback = snapshot.catalogue_feedback
         if feedback is None:
+            if snapshot.phase is Phase.PLAYING:
+                prompt = "战斗中只能查看升级；清空这一波后，到整备期才能购买"
+            else:
+                prompt = "选择一项升级，按自己的购买键确认"
             self._text(
-                "选择一项升级，按自己的购买键确认",
+                prompt,
                 18,
                 MUTED_TEXT,
                 (640.0, 550.0),
@@ -1710,24 +1718,25 @@ class Renderer:
                 bold=True,
             )
 
-        guard_ready = snapshot.guard.ready
-        engineer_ready = snapshot.engineer.ready
-        self._text(
-            "守卫：已就绪" if guard_ready else "守卫：未就绪",
-            19,
-            READY_COLOUR if guard_ready else NOT_READY_COLOUR,
-            (100.0, 582.0),
-            anchor="midleft",
-            bold=True,
-        )
-        self._text(
-            "工程师：已就绪" if engineer_ready else "工程师：未就绪",
-            19,
-            READY_COLOUR if engineer_ready else NOT_READY_COLOUR,
-            (1180.0, 582.0),
-            anchor="midright",
-            bold=True,
-        )
+        if snapshot.phase is Phase.INTERMISSION:
+            guard_ready = snapshot.guard.ready
+            engineer_ready = snapshot.engineer.ready
+            self._text(
+                "守卫：已就绪" if guard_ready else "守卫：未就绪",
+                19,
+                READY_COLOUR if guard_ready else NOT_READY_COLOUR,
+                (100.0, 582.0),
+                anchor="midleft",
+                bold=True,
+            )
+            self._text(
+                "工程师：已就绪" if engineer_ready else "工程师：未就绪",
+                19,
+                READY_COLOUR if engineer_ready else NOT_READY_COLOUR,
+                (1180.0, 582.0),
+                anchor="midright",
+                bold=True,
+            )
         self._text(
             "W/S 或 ↑/↓ 移动高亮 · 空格：守卫购买 · Enter：工程师购买 · E / Esc：关闭",
             17,
