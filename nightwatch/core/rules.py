@@ -13,6 +13,8 @@ from .data import (
     BLOATER_RADIUS,
     BLOATER_SPEED,
     BLOATER_STOP_DISTANCE,
+    CATALOGUE_FEEDBACK_TICKS,
+    CATALOGUE_HOLD_TICKS,
     CHARGER_CHARGE_TICKS,
     CHARGER_DASH_DAMAGE,
     CHARGER_DASH_RANGE,
@@ -32,7 +34,6 @@ from .data import (
     ENGINEER_ATTACK_COOLDOWN_TICKS,
     ENGINEER_MAX_HEALTH,
     ENGINEER_PROJECTILE_DAMAGE,
-    ENGINEER_PROJECTILE_RANGE,
     ENGINEER_PROJECTILE_SPEED,
     ENGINEER_RADIUS,
     ENGINEER_SPAWN,
@@ -40,9 +41,6 @@ from .data import (
     FIELD_HEIGHT,
     FIELD_WIDTH,
     FIXED_DT,
-    FIXED_FPS,
-    GUARD_ATTACK_COOLDOWN_TICKS,
-    GUARD_ATTACK_DAMAGE,
     GUARD_ATTACK_HALF_ANGLE_DEGREES,
     GUARD_ATTACK_RANGE,
     GUARD_MAX_HEALTH,
@@ -58,7 +56,6 @@ from .data import (
     GUARD_SHIELD_DURATION_TICKS,
     GUARD_SHIELD_SPEED_MULTIPLIER,
     INITIAL_FACING,
-    REPAIR_HP_PER_TICK,
     REVIVE_INVULNERABLE_TICKS,
     REVIVE_HEALTH_FRACTION,
     REVIVE_RANGE,
@@ -70,15 +67,31 @@ from .data import (
     TURRET_RANGE,
     TURRET_RADIUS,
     TURRET_REPAIR_RANGE,
+    UPGRADE_INDEX,
+    UPGRADE_KINDS,
+    UPGRADE_MAX_LEVEL,
+    UPGRADES_BY_KIND,
+    UpgradeKind,
+    UpgradeOwner,
     WAVE_COUNT,
     bloater_spawn_point,
     charger_spawn_point,
     crawler_spawn_point,
+    engineer_projectile_range,
+    generator_max_health,
+    generator_regen_per_tick,
+    guard_attack_cooldown_ticks,
+    guard_shield_duration_ticks,
+    guard_slash_damage,
+    repair_hp_per_tick,
     scrap_reward,
+    turret_cap,
     wave_spawn_plan,
 )
 from .events import (
     BloaterExploded,
+    CatalogueClosed,
+    CatalogueOpened,
     EnemyDefeated,
     GameEvent,
     GameLost,
@@ -101,11 +114,15 @@ from .events import (
     TurretPlaced,
     TurretPlacementRejected,
     TurretRestored,
+    UpgradePurchased,
+    UpgradePurchaseRejected,
     WaveStarted,
 )
 from .geometry import Vec2, clip_segment_to_field, segment_circle_entry
-from .input import InputFrame
+from .input import InputFrame, PlayerInput
 from .snapshot import (
+    CatalogueFailure,
+    CatalogueFeedback,
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
@@ -150,6 +167,21 @@ def _tick_cooldown(player: PlayerSnapshot) -> PlayerSnapshot:
     )
 
 
+def _regenerate_generator(snapshot: GameSnapshot) -> GameSnapshot:
+    """Apply the generator's passive regen at the start of a simulation step."""
+    level = snapshot.upgrade_level(UpgradeKind.GENERATOR_REGEN)
+    if level == 0:
+        return snapshot
+    generator = snapshot.generator
+    if generator.health <= 0.0 or generator.health >= generator.max_health:
+        return snapshot
+    health = min(
+        float(generator.max_health),
+        generator.health + generator_regen_per_tick(level),
+    )
+    return replace(snapshot, generator=replace(generator, health=health))
+
+
 def _revive_channelers(
     snapshot: GameSnapshot, frame: InputFrame
 ) -> set[Role]:
@@ -182,6 +214,7 @@ def _advance_player(
     player_input,
     *,
     channeling: bool,
+    shield_duration_ticks: int = GUARD_SHIELD_DURATION_TICKS,
 ) -> PlayerSnapshot:
     is_guard = player.role is Role.GUARD
     attack_cooldown = max(0, player.attack_cooldown_ticks - 1)
@@ -216,7 +249,7 @@ def _advance_player(
                     shield_cooldown = GUARD_SHIELD_COOLDOWN_TICKS
         elif shield_held and shield_cooldown == 0:
             shield_active = True
-            shield_remaining = GUARD_SHIELD_DURATION_TICKS
+            shield_remaining = shield_duration_ticks
 
     speed = ENGINEER_SPEED
     if is_guard:
@@ -243,16 +276,21 @@ def _advance_players(
     frame: InputFrame,
     anchored_roles: set[Role],
 ) -> tuple[PlayerSnapshot, PlayerSnapshot]:
+    shield_duration = guard_shield_duration_ticks(
+        snapshot.upgrade_level(UpgradeKind.GUARD_SHIELD_DURATION)
+    )
     return (
         _advance_player(
             snapshot.guard,
             frame.guard,
             channeling=Role.GUARD in anchored_roles,
+            shield_duration_ticks=shield_duration,
         ),
         _advance_player(
             snapshot.engineer,
             frame.engineer,
             channeling=Role.ENGINEER in anchored_roles,
+            shield_duration_ticks=shield_duration,
         ),
     )
 
@@ -270,6 +308,7 @@ def _advance_world(
         guard=guard,
         engineer=engineer,
     )
+    snapshot = _regenerate_generator(snapshot)
     snapshot = _advance_wave_spawns(snapshot)
     snapshot = _advance_placement(snapshot, frame, anchored_roles, events)
     snapshot, attack_events = _guard_attack(
@@ -319,6 +358,11 @@ def _begin_wave(snapshot: GameSnapshot, wave: int) -> GameSnapshot:
         guard=replace(snapshot.guard, ready=False),
         engineer=replace(snapshot.engineer, ready=False),
         paused_from=None,
+        catalogue_open=False,
+        catalogue_feedback=None,
+        engineer_hold_ticks=0,
+        engineer_long_press=False,
+        engineer_hold_consumed=False,
     )
 
 
@@ -502,11 +546,18 @@ def _repair_target(
 
 
 def _resolve_channels(
-    snapshot: GameSnapshot, frame: InputFrame
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    *,
+    allow_repair: bool = True,
 ) -> tuple[set[Role], _RepairTarget | None]:
     """Roles that must hold still this step, plus the engineer's repair target."""
     revive_channelers = _revive_channelers(snapshot, frame)
-    repair_target = _repair_target(snapshot, frame, revive_channelers)
+    repair_target = (
+        _repair_target(snapshot, frame, revive_channelers)
+        if allow_repair
+        else None
+    )
     anchored_roles = set(revive_channelers)
     if repair_target is not None:
         anchored_roles.add(Role.ENGINEER)
@@ -520,6 +571,9 @@ def _advance_repair(
 ) -> GameSnapshot:
     engineer = snapshot.engineer
     previous = engineer.repair_channel
+    repair_per_tick = repair_hp_per_tick(
+        snapshot.upgrade_level(UpgradeKind.REPAIR_SPEED)
+    )
     if engineer.downed or repair_target is None:
         if previous is not None:
             events.append(RepairStopped(previous.kind, previous.turret_id))
@@ -554,7 +608,7 @@ def _advance_repair(
         generator = snapshot.generator
         health = min(
             float(generator.max_health),
-            generator.health + REPAIR_HP_PER_TICK,
+            generator.health + repair_per_tick,
         )
         snapshot = replace(
             snapshot,
@@ -571,7 +625,7 @@ def _advance_repair(
         turret = turrets[index]
         health = min(
             float(turret.max_health),
-            turret.health + REPAIR_HP_PER_TICK,
+            turret.health + repair_per_tick,
         )
         restored = turret.wreck and health >= turret.max_health
         turret = replace(
@@ -669,11 +723,236 @@ def _damage_generator(
     return replace(generator, health=health)
 
 
-def _advance_intermission(
+def _tick_catalogue_feedback(snapshot: GameSnapshot) -> GameSnapshot:
+    feedback = snapshot.catalogue_feedback
+    if feedback is None:
+        return snapshot
+    remaining = feedback.remaining_ticks - 1
+    if remaining <= 0:
+        return replace(snapshot, catalogue_feedback=None)
+    return replace(
+        snapshot,
+        catalogue_feedback=replace(feedback, remaining_ticks=remaining),
+    )
+
+
+def _engineer_is_at_generator(snapshot: GameSnapshot) -> bool:
+    engineer = snapshot.engineer
+    return (
+        not engineer.downed
+        and (engineer.position - snapshot.generator.position).length()
+        <= GENERATOR_REPAIR_RANGE
+    )
+
+
+def _buyer_may_buy(owner: UpgradeOwner, buyer: Role) -> bool:
+    if owner is UpgradeOwner.SHARED:
+        return True
+    if owner is UpgradeOwner.GUARD:
+        return buyer is Role.GUARD
+    if owner is UpgradeOwner.ENGINEER:
+        return buyer is Role.ENGINEER
+    return False
+
+
+def _purchase_failure(
+    snapshot: GameSnapshot, buyer: Role, kind: UpgradeKind
+) -> CatalogueFailure | None:
+    definition = UPGRADES_BY_KIND[kind]
+    level = snapshot.upgrade_level(kind)
+    if not _buyer_may_buy(definition.owner, buyer):
+        return CatalogueFailure.WRONG_ROLE
+    # Buying always targets the next level, so a level cannot be skipped.
+    if level >= UPGRADE_MAX_LEVEL:
+        return CatalogueFailure.MAX_LEVEL
+    if snapshot.scrap < definition.prices[level]:
+        return CatalogueFailure.INSUFFICIENT_SCRAP
+    return None
+
+
+def _attempt_purchase(
+    snapshot: GameSnapshot,
+    buyer: Role,
+    kind: UpgradeKind,
+    events: list[GameEvent],
+) -> GameSnapshot:
+    definition = UPGRADES_BY_KIND[kind]
+    level = snapshot.upgrade_level(kind)
+    failure = _purchase_failure(snapshot, buyer, kind)
+    if failure is not None:
+        events.append(UpgradePurchaseRejected(kind, failure, buyer))
+        return replace(
+            snapshot,
+            catalogue_feedback=CatalogueFeedback(
+                failure=failure,
+                remaining_ticks=CATALOGUE_FEEDBACK_TICKS,
+            ),
+        )
+
+    new_level = level + 1
+    cost = definition.prices[level]
+    levels = list(snapshot.upgrade_levels)
+    levels[UPGRADE_INDEX[kind]] = new_level
+    snapshot = replace(
+        snapshot,
+        scrap=snapshot.scrap - cost,
+        upgrade_levels=tuple(levels),
+        catalogue_feedback=None,
+    )
+    if kind is UpgradeKind.TURRET_CAP:
+        snapshot = replace(snapshot, turret_cap=turret_cap(new_level))
+    elif kind is UpgradeKind.GENERATOR_MAX_HEALTH:
+        generator = snapshot.generator
+        new_max_health = generator_max_health(new_level)
+        snapshot = replace(
+            snapshot,
+            generator=replace(
+                generator,
+                max_health=new_max_health,
+                health=generator.health
+                + (new_max_health - generator.max_health),
+            ),
+        )
+    events.append(UpgradePurchased(kind, new_level, cost, buyer))
+    return snapshot
+
+
+def _advance_catalogue_hold(
     snapshot: GameSnapshot, frame: InputFrame
-) -> tuple[GameSnapshot, list[GameEvent]]:
-    events: list[GameEvent] = []
-    anchored_roles, repair_target = _resolve_channels(snapshot, frame)
+) -> tuple[GameSnapshot, list[GameEvent], bool]:
+    """Advance the intermission E press that tells a tap from a long hold."""
+    engineer_input = frame.engineer
+    held = engineer_input.interact_held
+    eligible = _engineer_is_at_generator(snapshot) and (
+        Role.ENGINEER not in _revive_channelers(snapshot, frame)
+    )
+    hold_ticks = snapshot.engineer_hold_ticks
+    long_press = snapshot.engineer_long_press
+    consumed = snapshot.engineer_hold_consumed
+
+    if not held:
+        if (
+            eligible
+            and not consumed
+            and (hold_ticks > 0 or engineer_input.interact_pressed)
+        ):
+            return (
+                replace(
+                    snapshot,
+                    catalogue_open=True,
+                    catalogue_feedback=None,
+                    engineer_hold_ticks=0,
+                    engineer_long_press=False,
+                    engineer_hold_consumed=False,
+                ),
+                [CatalogueOpened()],
+                True,
+            )
+        if hold_ticks or long_press or consumed:
+            return (
+                replace(
+                    snapshot,
+                    engineer_hold_ticks=0,
+                    engineer_long_press=False,
+                    engineer_hold_consumed=False,
+                ),
+                [],
+                False,
+            )
+        return snapshot, [], False
+
+    if consumed or long_press:
+        return snapshot, [], False
+
+    if not eligible:
+        if hold_ticks:
+            snapshot = replace(snapshot, engineer_hold_ticks=0)
+        return snapshot, [], False
+
+    if hold_ticks == 0:
+        hold_ticks = 1
+    else:
+        hold_ticks += 1
+    if hold_ticks >= CATALOGUE_HOLD_TICKS:
+        return (
+            replace(
+                snapshot,
+                engineer_hold_ticks=0,
+                engineer_long_press=True,
+            ),
+            [],
+            False,
+        )
+    return replace(snapshot, engineer_hold_ticks=hold_ticks), [], False
+
+
+def _advance_open_catalogue(
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    events: list[GameEvent],
+) -> GameSnapshot:
+    close_requested = (
+        frame.cancel_pressed
+        or frame.engineer.interact_pressed
+        or frame.guard.interact_pressed
+        or frame.engineer.interact_held
+        or frame.guard.interact_held
+    )
+    if close_requested:
+        events.append(CatalogueClosed())
+        e_consumed = bool(
+            frame.engineer.interact_held
+            or frame.guard.interact_held
+            or frame.engineer.interact_pressed
+            or frame.guard.interact_pressed
+        )
+        return replace(
+            snapshot,
+            catalogue_open=False,
+            catalogue_feedback=None,
+            engineer_hold_ticks=0,
+            # The E press that closed the catalogue is consumed; a continued
+            # hold must not be re-read as a repair request.
+            engineer_long_press=False,
+            engineer_hold_consumed=e_consumed,
+        )
+
+    delta = 0
+    if frame.menu_previous_pressed:
+        delta -= 1
+    if frame.menu_next_pressed:
+        delta += 1
+    if delta:
+        index = UPGRADE_INDEX[snapshot.catalogue_highlight]
+        new_index = (index + delta) % len(UPGRADE_KINDS)
+        if new_index != index:
+            snapshot = replace(
+                snapshot,
+                catalogue_highlight=UPGRADE_KINDS[new_index],
+                catalogue_feedback=None,
+            )
+
+    for role, player_input in (
+        (Role.GUARD, frame.guard),
+        (Role.ENGINEER, frame.engineer),
+    ):
+        if player_input.attack_pressed:
+            snapshot = _attempt_purchase(
+                snapshot,
+                role,
+                snapshot.catalogue_highlight,
+                events,
+            )
+    return snapshot
+
+
+def _advance_intermission_world(
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    anchored_roles: set[Role],
+    repair_target: _RepairTarget | None,
+    events: list[GameEvent],
+) -> GameSnapshot:
     guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
         snapshot,
@@ -681,9 +960,65 @@ def _advance_intermission(
         guard=guard,
         engineer=engineer,
     )
+    snapshot = _regenerate_generator(snapshot)
     snapshot = _advance_placement(snapshot, frame, anchored_roles, events)
     snapshot = _advance_turrets(snapshot, events)
     snapshot = _advance_repair(snapshot, repair_target, events)
+    return snapshot
+
+
+def _idle_intermission_tick(
+    snapshot: GameSnapshot,
+    events: list[GameEvent],
+    *,
+    guard_shield_held: bool,
+) -> GameSnapshot:
+    """Advance intermission time while the catalogue locks player actions."""
+    idle_frame = InputFrame(
+        guard=PlayerInput(shield_held=guard_shield_held)
+    )
+    return _advance_intermission_world(
+        snapshot, idle_frame, set(), None, events
+    )
+
+
+def _advance_intermission(
+    snapshot: GameSnapshot, frame: InputFrame
+) -> tuple[GameSnapshot, list[GameEvent]]:
+    events: list[GameEvent] = []
+    snapshot = _tick_catalogue_feedback(snapshot)
+
+    if snapshot.catalogue_open:
+        snapshot = _advance_open_catalogue(snapshot, frame, events)
+        snapshot = _idle_intermission_tick(
+            snapshot,
+            events,
+            guard_shield_held=frame.guard.shield_held,
+        )
+        return snapshot, events
+
+    snapshot, hold_events, opened = _advance_catalogue_hold(snapshot, frame)
+    events.extend(hold_events)
+    if opened:
+        snapshot = _idle_intermission_tick(
+            snapshot,
+            events,
+            guard_shield_held=frame.guard.shield_held,
+        )
+        return snapshot, events
+
+    # Next to the generator, E first distinguishes a tap from a 0.25 s hold:
+    # repair cannot start until the current press has reached the hold state.
+    allow_repair = not snapshot.engineer_hold_consumed and (
+        not _engineer_is_at_generator(snapshot)
+        or snapshot.engineer_long_press
+    )
+    anchored_roles, repair_target = _resolve_channels(
+        snapshot, frame, allow_repair=allow_repair
+    )
+    snapshot = _advance_intermission_world(
+        snapshot, frame, anchored_roles, repair_target, events
+    )
 
     guard_ready = snapshot.guard.ready
     engineer_ready = snapshot.engineer.ready
@@ -847,7 +1182,7 @@ def _end_repair_channel(
 
 def _damage_enemy(
     enemy: EnemySnapshot,
-    damage: int,
+    damage: float,
     events: list[GameEvent],
 ) -> EnemySnapshot | None:
     health = enemy.health - damage
@@ -859,7 +1194,7 @@ def _damage_enemy(
 
 def _hit_enemy(
     enemy: EnemySnapshot,
-    damage: int,
+    damage: float,
     events: list[GameEvent],
 ) -> tuple[EnemySnapshot | None, int]:
     """Damage one enemy and return its new state plus any scrap it was worth."""
@@ -881,11 +1216,19 @@ def _guard_attack(
     ):
         return snapshot, []
 
-    guard = replace(guard, attack_cooldown_ticks=GUARD_ATTACK_COOLDOWN_TICKS)
+    guard = replace(
+        guard,
+        attack_cooldown_ticks=guard_attack_cooldown_ticks(
+            snapshot.upgrade_level(UpgradeKind.GUARD_ATTACK_SPEED)
+        ),
+    )
     events: list[GameEvent] = [GuardSlashed(guard.position, guard.facing)]
     facing = guard.facing.normalized()
     minimum_dot = math.cos(math.radians(GUARD_ATTACK_HALF_ANGLE_DEGREES))
     target_ids: set[int] = set()
+    slash_damage = guard_slash_damage(
+        snapshot.upgrade_level(UpgradeKind.GUARD_DAMAGE)
+    )
 
     for enemy in snapshot.enemies:
         offset = enemy.position - guard.position
@@ -901,7 +1244,7 @@ def _guard_attack(
         if enemy.enemy_id not in target_ids:
             enemies.append(enemy)
             continue
-        damaged, reward = _hit_enemy(enemy, GUARD_ATTACK_DAMAGE, events)
+        damaged, reward = _hit_enemy(enemy, slash_damage, events)
         defeated += reward
         if damaged is not None:
             enemies.append(damaged)
@@ -937,7 +1280,9 @@ def _engineer_attack(
         projectile_id=snapshot.next_projectile_id,
         position=engineer.position,
         direction=direction,
-        remaining_distance=ENGINEER_PROJECTILE_RANGE,
+        remaining_distance=engineer_projectile_range(
+            snapshot.upgrade_level(UpgradeKind.PULSE_RANGE)
+        ),
     )
     events: list[GameEvent] = [PulseFired(engineer.position, direction)]
     return (

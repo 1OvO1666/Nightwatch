@@ -1,5 +1,7 @@
 from .events import (
     BloaterExploded,
+    CatalogueClosed,
+    CatalogueOpened,
     EnemyDefeated,
     GameEvent,
     GameLost,
@@ -26,13 +28,26 @@ from .events import (
     TurretPlaced,
     TurretPlacementRejected,
     TurretRestored,
+    UpgradePurchased,
+    UpgradePurchaseRejected,
     WaveStarted,
+)
+from .data import (
+    FIELD_HEIGHT,
+    FIELD_WIDTH,
+    FIXED_DT,
+    FIXED_FPS,
+    UPGRADES,
+    UpgradeDefinition,
+    UpgradeKind,
+    UpgradeOwner,
 )
 from .geometry import Vec2
 from .input import InputFrame, PlayerInput
-from .rules import FIXED_DT, FIXED_FPS, FIELD_HEIGHT, FIELD_WIDTH
 from .session import GameSession, StepResult
 from .snapshot import (
+    CatalogueFailure,
+    CatalogueFeedback,
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
@@ -57,6 +72,10 @@ __all__ = [
     "FIXED_DT",
     "FIXED_FPS",
     "BloaterExploded",
+    "CatalogueClosed",
+    "CatalogueFailure",
+    "CatalogueFeedback",
+    "CatalogueOpened",
     "EnemyKind",
     "EnemyMode",
     "EnemySnapshot",
@@ -103,6 +122,12 @@ __all__ = [
     "TurretPlacementRejected",
     "TurretRestored",
     "TurretSnapshot",
+    "UPGRADES",
+    "UpgradeDefinition",
+    "UpgradeKind",
+    "UpgradeOwner",
+    "UpgradePurchaseRejected",
+    "UpgradePurchased",
     "Vec2",
     "WaveStarted",
 ]

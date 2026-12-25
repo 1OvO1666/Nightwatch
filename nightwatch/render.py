@@ -12,6 +12,7 @@ import math
 import pygame
 
 from .core import (
+    CatalogueFailure,
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
@@ -27,6 +28,7 @@ from .core import (
     Role,
     SpawnWarning,
     TurretSnapshot,
+    UpgradeOwner,
     Vec2,
 )
 from .core.data import (
@@ -37,6 +39,9 @@ from .core.data import (
     FIXED_FPS,
     GUARD_SHIELD_COOLDOWN_TICKS,
     GUARD_SHIELD_DURATION_TICKS,
+    UPGRADES,
+    UPGRADES_BY_KIND,
+    UPGRADE_MAX_LEVEL,
     REVIVE_TICKS,
 )
 
@@ -59,7 +64,7 @@ TITLE_CONTROLS = (
     ControlHint("空格", "守卫挥砍 / 整备时就绪"),
     ControlHint("方向键", "工程师移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "按住救援 / 工程师修理设施"),
+    ControlHint("E", "按住救援 / 修理 / 短按开目录"),
     ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("P", "暂停 / 继续"),
     ControlHint("Esc", "暂停时返回标题"),
@@ -72,7 +77,7 @@ PAUSE_CONTROLS = (
     ControlHint("空格", "守卫挥砍 / 整备时就绪"),
     ControlHint("方向键", "工程师移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "按住救援 / 工程师修理设施"),
+    ControlHint("E", "按住救援 / 修理 / 短按开目录"),
     ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("Enter", "工程师脉冲与就绪"),
 )
@@ -166,6 +171,22 @@ PLACEMENT_FEEDBACK_FILL = (38, 16, 22, 224)
 PLACEMENT_FEEDBACK_EDGE = (255, 120, 104)
 PLACEMENT_FEEDBACK_TEXT = (255, 196, 180)
 
+CATALOGUE_ROW_FILL = (14, 24, 46)
+CATALOGUE_ROW_ALT_FILL = (18, 30, 55)
+CATALOGUE_ROW_HIGHLIGHT_FILL = (52, 45, 27)
+CATALOGUE_ROW_HIGHLIGHT_EDGE = ACCENT_GOLD
+CATALOGUE_OWNER_COLOURS = {
+    UpgradeOwner.GUARD: GUARD_LABEL,
+    UpgradeOwner.ENGINEER: ENGINEER_LABEL,
+    UpgradeOwner.SHARED: (150, 236, 190),
+}
+CATALOGUE_OWNER_LABELS = {
+    UpgradeOwner.GUARD: "守卫",
+    UpgradeOwner.ENGINEER: "工程师",
+    UpgradeOwner.SHARED: "共同",
+}
+CATALOGUE_FEEDBACK_TEXT = (255, 176, 150)
+
 FACING_MARK = (252, 246, 228)
 
 HUD_FILL = (7, 12, 26, 208)
@@ -258,6 +279,24 @@ def _health_bar(
     if filled_width > 0:
         filled = pygame.Rect(rect.x, rect.y, filled_width, rect.height)
         pygame.draw.rect(surface, fill_colour, filled, border_radius=max(2, rect.height // 2))
+
+
+def _catalogue_failure_text(
+    failure: CatalogueFailure, owner: UpgradeOwner
+) -> str:
+    if failure is CatalogueFailure.WRONG_ROLE:
+        if owner is UpgradeOwner.GUARD:
+            return "不是对应角色（只有守卫可以购买）"
+        if owner is UpgradeOwner.ENGINEER:
+            return "不是对应角色（只有工程师可以购买）"
+        return "不是对应角色"
+    if failure is CatalogueFailure.INSUFFICIENT_SCRAP:
+        return "齿轮不足"
+    if failure is CatalogueFailure.MAX_LEVEL:
+        return "已满级"
+    if failure is CatalogueFailure.PREREQUISITE:
+        return "未买上一级"
+    raise ValueError(f"unknown catalogue failure: {failure!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -1174,6 +1213,9 @@ class Renderer:
     # -- pause -------------------------------------------------------------
 
     def _draw_intermission_overlay(self, snapshot: GameSnapshot) -> None:
+        if snapshot.catalogue_open:
+            self._draw_catalogue_overlay(snapshot)
+            return
         panel = pygame.Rect(340, 500, 600, 150)
         self._draw_panel(panel)
         self._text("整备期", 34, ACCENT_GOLD, (640.0, 524.0), bold=True)
@@ -1202,10 +1244,192 @@ class Renderer:
             bold=True,
         )
         self._text(
-            "空格 / Enter 切换就绪；两人都就绪后立刻开始下一波",
-            17,
+            "短按 E 打开升级目录 · 空格 / Enter 切换就绪，两人就绪开下一波",
+            16,
             MUTED_TEXT,
             (640.0, 626.0),
+        )
+
+    def _draw_catalogue_overlay(self, snapshot: GameSnapshot) -> None:
+        width, height = WINDOW_SIZE
+        veil = pygame.Surface((width, height), pygame.SRCALPHA)
+        veil.fill((3, 7, 17, 196))
+        self.surface.blit(veil, (0, 0))
+
+        panel = pygame.Rect(64, 80, 1152, 604)
+        self._draw_panel(panel)
+        self._text(
+            "升级目录",
+            32,
+            ACCENT_GOLD,
+            (96.0, 110.0),
+            anchor="midleft",
+            bold=True,
+        )
+        self._text(
+            f"共享齿轮  {snapshot.scrap}",
+            24,
+            ACCENT_GOLD,
+            (1184.0, 110.0),
+            anchor="midright",
+            bold=True,
+        )
+        self._text("归属", 15, MUTED_TEXT, (124.0, 146.0), anchor="midleft")
+        self._text("升级", 15, MUTED_TEXT, (216.0, 146.0), anchor="midleft")
+        self._text("等级", 15, MUTED_TEXT, (420.0, 146.0), anchor="midleft")
+        self._text("效果", 15, MUTED_TEXT, (600.0, 146.0), anchor="midleft")
+        self._text(
+            "下一级价格",
+            15,
+            MUTED_TEXT,
+            (1184.0, 146.0),
+            anchor="midright",
+        )
+
+        for index, definition in enumerate(UPGRADES):
+            top = 160 + index * 45
+            selected = snapshot.catalogue_highlight is definition.kind
+            row = pygame.Rect(88, top, 1104, 40)
+            if selected:
+                fill = CATALOGUE_ROW_HIGHLIGHT_FILL
+            elif index % 2:
+                fill = CATALOGUE_ROW_ALT_FILL
+            else:
+                fill = CATALOGUE_ROW_FILL
+            pygame.draw.rect(self.surface, fill, row, border_radius=8)
+            if selected:
+                pygame.draw.rect(
+                    self.surface,
+                    CATALOGUE_ROW_HIGHLIGHT_EDGE,
+                    row,
+                    width=2,
+                    border_radius=8,
+                )
+                pygame.draw.polygon(
+                    self.surface,
+                    CATALOGUE_ROW_HIGHLIGHT_EDGE,
+                    [
+                        (102, top + 13),
+                        (102, top + 27),
+                        (114, top + 20),
+                    ],
+                )
+
+            level = snapshot.upgrade_level(definition.kind)
+            self._text(
+                CATALOGUE_OWNER_LABELS[definition.owner],
+                16,
+                CATALOGUE_OWNER_COLOURS[definition.owner],
+                (124.0, top + 20.0),
+                anchor="midleft",
+                bold=True,
+            )
+            self._text(
+                definition.name,
+                19,
+                BODY_TEXT if selected else (218, 226, 242),
+                (216.0, top + 20.0),
+                anchor="midleft",
+                bold=selected,
+            )
+            self._text(
+                f"Lv {level} / {UPGRADE_MAX_LEVEL}",
+                16,
+                BODY_TEXT,
+                (420.0, top + 20.0),
+                anchor="midleft",
+            )
+            for pip_index in range(UPGRADE_MAX_LEVEL):
+                pip_x = 512 + pip_index * 16
+                if pip_index < level:
+                    pygame.draw.circle(
+                        self.surface,
+                        ACCENT_GOLD,
+                        (pip_x, top + 20),
+                        5,
+                    )
+                else:
+                    pygame.draw.circle(
+                        self.surface,
+                        PANEL_EDGE,
+                        (pip_x, top + 20),
+                        5,
+                        width=1,
+                    )
+            self._text(
+                definition.effect,
+                15,
+                MUTED_TEXT,
+                (600.0, top + 20.0),
+                anchor="midleft",
+            )
+            if level >= UPGRADE_MAX_LEVEL:
+                price_text = "已满级"
+                price_colour = MUTED_TEXT
+            else:
+                price = definition.prices[level]
+                price_text = f"{price} 齿轮"
+                price_colour = (
+                    ACCENT_GOLD if price <= snapshot.scrap else (134, 148, 172)
+                )
+            self._text(
+                price_text,
+                17,
+                price_colour,
+                (1184.0, top + 20.0),
+                anchor="midright",
+                bold=level < UPGRADE_MAX_LEVEL,
+            )
+
+        pygame.draw.line(self.surface, PANEL_EDGE, (96, 528), (1184, 528))
+        feedback = snapshot.catalogue_feedback
+        if feedback is None:
+            self._text(
+                "选择一项升级，按自己的购买键确认",
+                18,
+                MUTED_TEXT,
+                (640.0, 550.0),
+            )
+        else:
+            definition = UPGRADES_BY_KIND[snapshot.catalogue_highlight]
+            message = _catalogue_failure_text(feedback.failure, definition.owner)
+            self._text(
+                f"{definition.name}：{message}",
+                20,
+                CATALOGUE_FEEDBACK_TEXT,
+                (640.0, 550.0),
+                bold=True,
+            )
+
+        guard_ready = snapshot.guard.ready
+        engineer_ready = snapshot.engineer.ready
+        self._text(
+            "守卫：已就绪" if guard_ready else "守卫：未就绪",
+            19,
+            READY_COLOUR if guard_ready else NOT_READY_COLOUR,
+            (100.0, 582.0),
+            anchor="midleft",
+            bold=True,
+        )
+        self._text(
+            "工程师：已就绪" if engineer_ready else "工程师：未就绪",
+            19,
+            READY_COLOUR if engineer_ready else NOT_READY_COLOUR,
+            (1180.0, 582.0),
+            anchor="midright",
+            bold=True,
+        )
+        self._text(
+            "W/S 或 ↑/↓ 移动高亮 · 空格：守卫购买 · Enter：工程师购买 · E / Esc：关闭",
+            17,
+            BODY_TEXT,
+            (640.0, 614.0),
+        )
+        self._text(
+            "每次只能购买当前可买的一级；购买立刻生效，不退款、不出售",
+            15,
+            MUTED_TEXT,
+            (640.0, 642.0),
         )
 
     def _draw_result_overlay(self, snapshot: GameSnapshot, *, victory: bool) -> None:

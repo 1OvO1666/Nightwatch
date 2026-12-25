@@ -3,7 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .data import TURRET_CAP, EnemyKind, WAVE_COUNT
+from .data import (
+    TURRET_CAP,
+    UPGRADE_COUNT,
+    UPGRADE_INDEX,
+    EnemyKind,
+    UpgradeKind,
+    WAVE_COUNT,
+)
 from .geometry import Vec2
 
 
@@ -29,6 +36,23 @@ class RepairTargetKind(Enum):
 class PlacementFailure(Enum):
     AT_CAP = "at_cap"
     ILLEGAL_POSITION = "illegal_position"
+
+
+class CatalogueFailure(Enum):
+    """Why the highlighted upgrade could not be bought."""
+
+    WRONG_ROLE = "wrong_role"
+    MAX_LEVEL = "max_level"
+    PREREQUISITE = "prerequisite"
+    INSUFFICIENT_SCRAP = "insufficient_scrap"
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogueFeedback:
+    """A recent rejected purchase, kept visible for a while."""
+
+    failure: CatalogueFailure
+    remaining_ticks: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +200,13 @@ class GameSnapshot:
     next_projectile_id: int = 1
     next_turret_id: int = 1
     paused_from: Phase | None = None
+    upgrade_levels: tuple[int, ...] = (0,) * UPGRADE_COUNT
+    catalogue_open: bool = False
+    catalogue_highlight: UpgradeKind = UpgradeKind.GUARD_DAMAGE
+    catalogue_feedback: CatalogueFeedback | None = None
+    engineer_hold_ticks: int = 0
+    engineer_long_press: bool = False
+    engineer_hold_consumed: bool = False
 
     @property
     def players(self) -> tuple[PlayerSnapshot, PlayerSnapshot]:
@@ -191,3 +222,7 @@ class GameSnapshot:
         if role is Role.ENGINEER:
             return self.engineer
         raise ValueError(f"unknown role: {role!r}")
+
+    def upgrade_level(self, kind: UpgradeKind) -> int:
+        """Return the bought level (0..3) of one catalogue upgrade."""
+        return self.upgrade_levels[UPGRADE_INDEX[kind]]

@@ -3,6 +3,8 @@ from dataclasses import replace
 import pygame
 
 from nightwatch.core import (
+    CatalogueFailure,
+    CatalogueFeedback,
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
@@ -16,6 +18,7 @@ from nightwatch.core import (
     ProjectileSnapshot,
     RepairChannelSnapshot,
     RepairTargetKind,
+    UpgradeKind,
     Vec2,
 )
 from nightwatch.render import (
@@ -57,6 +60,7 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert "举盾" in controls["Shift"]
     assert "救援" in controls["E"]
     assert "修理" in controls["E"]
+    assert "目录" in controls["E"]
     assert "放置炮塔" in controls["R"]
     assert "工程师" in controls["R"]
     assert "暂停" in controls["P"]
@@ -69,6 +73,7 @@ def test_title_copy_names_the_game_and_lists_the_implemented_controls() -> None:
     assert "空格" in pause_controls
     assert "Shift" in pause_controls
     assert "E" in pause_controls
+    assert "目录" in pause_controls["E"]
     assert "R" in pause_controls
     assert "放置炮塔" in pause_controls["R"]
     assert "继续" in pause_controls["P"]
@@ -373,3 +378,63 @@ def test_renderer_distinguishes_bloaters_fuse_countdowns_and_blast_warnings() ->
         replace(base, enemies=(replace(fusing, fuse_ticks_remaining=24),))
     )
     assert frame_bytes(surface) != fuse_frame
+
+
+def test_renderer_draws_the_catalogue_highlight_levels_prices_feedback_and_readiness() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(
+        session.snapshot,
+        phase=Phase.INTERMISSION,
+        spawn_warnings=(),
+        spawn_queue=(),
+    )
+
+    renderer.draw(base)
+    closed_frame = frame_bytes(surface)
+    opened = replace(base, catalogue_open=True)
+    renderer.draw(opened)
+    opened_frame = frame_bytes(surface)
+    assert opened_frame != closed_frame
+
+    renderer.draw(
+        replace(opened, catalogue_highlight=UpgradeKind.TURRET_CAP)
+    )
+    highlight_frame = frame_bytes(surface)
+    assert highlight_frame != opened_frame
+
+    renderer.draw(
+        replace(opened, upgrade_levels=(1, 0, 0, 0, 0, 0, 0, 0))
+    )
+    assert frame_bytes(surface) != opened_frame
+
+    renderer.draw(replace(opened, upgrade_levels=(3, 3, 3, 3, 3, 3, 3, 3)))
+    maxed_frame = frame_bytes(surface)
+    assert maxed_frame != opened_frame
+
+    renderer.draw(replace(opened, scrap=999))
+    assert frame_bytes(surface) != opened_frame
+
+    feedback_frames = set()
+    for failure in CatalogueFailure:
+        renderer.draw(
+            replace(
+                opened,
+                catalogue_feedback=CatalogueFeedback(failure, 60),
+            )
+        )
+        feedback_frames.add(frame_bytes(surface))
+    assert len(feedback_frames) == len(CatalogueFailure)
+    assert opened_frame not in feedback_frames
+
+    renderer.draw(
+        replace(opened, guard=replace(opened.guard, ready=True))
+    )
+    guard_ready_frame = frame_bytes(surface)
+    assert guard_ready_frame != opened_frame
+    renderer.draw(
+        replace(opened, engineer=replace(opened.engineer, ready=True))
+    )
+    assert frame_bytes(surface) != guard_ready_frame

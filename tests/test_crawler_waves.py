@@ -1,4 +1,3 @@
-from dataclasses import replace
 import math
 
 import pytest
@@ -16,7 +15,6 @@ from nightwatch.core import (
     GeneratorDamaged,
     GuardSlashed,
     InputFrame,
-    IntermissionStarted,
     Phase,
     PlayerInput,
     PlayerDamaged,
@@ -31,14 +29,12 @@ from nightwatch.core import (
     WaveStarted,
 )
 from nightwatch.core.data import (
-    BLOATER_EXPLOSION_RADIUS,
     GENERATOR_POSITION,
-    GUARD_ATTACK_HALF_ANGLE_DEGREES,
-    GUARD_ATTACK_RANGE,
 )
 
 from helpers import (
     aim_guard,
+    play_wave_with_chargers_until,
     down_guard_near_engineer,
     fight_at_generator_until,
     move_engineer_to,
@@ -738,196 +734,6 @@ def start_wave_two(session: GameSession) -> None:
     )
     assert result.snapshot.phase is Phase.PLAYING
     assert result.snapshot.wave == 2
-
-
-def play_wave_with_chargers_until(
-    session: GameSession,
-    predicate,
-    *,
-    max_ticks: int = 60000,
-) -> None:
-    center = GENERATOR_POSITION
-    intercept = Vec2(580.0, 360.0)
-    engineer_home = Vec2(700.0, 360.0)
-
-    for _ in range(max_ticks):
-        snapshot = session.snapshot
-        if predicate(snapshot):
-            return
-        if snapshot.guard.downed and not snapshot.engineer.downed:
-            offset = snapshot.guard.position - snapshot.engineer.position
-            session.step(
-                InputFrame(
-                    engineer=PlayerInput(
-                        move=offset if offset.length() > 70.0 else Vec2(),
-                        interact_held=True,
-                    )
-                )
-            )
-            continue
-        if snapshot.engineer.downed and not snapshot.guard.downed:
-            offset = snapshot.engineer.position - snapshot.guard.position
-            session.step(
-                InputFrame(
-                    guard=PlayerInput(
-                        move=offset if offset.length() > 70.0 else Vec2(),
-                        interact_held=True,
-                    )
-                )
-            )
-            continue
-
-        bloaters = [
-            enemy
-            for enemy in snapshot.enemies
-            if enemy.kind is EnemyKind.BLOATER
-        ]
-        chargers = [
-            enemy
-            for enemy in snapshot.enemies
-            if enemy.kind is EnemyKind.CHARGER
-        ]
-        engineer_move = Vec2()
-        engineer_attack = False
-        engineer_retreating = False
-        fusing_threats = [
-            bloater
-            for bloater in bloaters
-            if bloater.mode is EnemyMode.FUSING
-            and (bloater.position - snapshot.engineer.position).length()
-            <= BLOATER_EXPLOSION_RADIUS + snapshot.engineer.radius + 16.0
-        ]
-        if fusing_threats:
-            engineer_retreating = True
-            threat = min(
-                fusing_threats,
-                key=lambda enemy: (
-                    enemy.position - snapshot.engineer.position
-                ).length(),
-            )
-            offset = snapshot.engineer.position - threat.position
-            if offset.length() > 0.0:
-                engineer_move = offset.normalized()
-        elif snapshot.engineer.attack_cooldown_ticks <= 1:
-            right_crawlers = [
-                enemy
-                for enemy in snapshot.enemies
-                if enemy.kind is EnemyKind.CRAWLER and enemy.position.x > 660.0
-            ]
-            if bloaters:
-                targets = bloaters
-            elif chargers:
-                targets = chargers
-            else:
-                targets = right_crawlers
-            if targets:
-                target = min(
-                    targets,
-                    key=lambda enemy: (
-                        0 if enemy.mode is EnemyMode.FUSING else 1,
-                        (enemy.position - snapshot.engineer.position).length(),
-                    ),
-                )
-                offset = target.position - snapshot.engineer.position
-                if offset.length() > 0.0:
-                    engineer_move = offset.normalized()
-                    engineer_attack = True
-        if not engineer_attack and not engineer_retreating:
-            offset = engineer_home - snapshot.engineer.position
-            if offset.length() > 5.0:
-                engineer_move = offset.normalized()
-
-        charger_alert = bool(chargers) or any(
-            warning.kind is EnemyKind.CHARGER
-            for warning in snapshot.spawn_warnings
-        )
-        if bloaters:
-            urgent = min(
-                bloaters,
-                key=lambda enemy: (
-                    0 if enemy.mode is EnemyMode.FUSING else 1,
-                    (enemy.position - snapshot.guard.position).length(),
-                ),
-            )
-            guard_home = urgent.position
-        elif charger_alert:
-            guard_home = intercept
-        else:
-            guard_home = center
-        guard_prioritizes = (
-            EnemyKind.BLOATER
-            if bloaters
-            else EnemyKind.CHARGER
-            if charger_alert
-            else EnemyKind.CRAWLER
-        )
-        dashing_guard = [
-            enemy
-            for enemy in chargers
-            if enemy.mode is EnemyMode.DASHING
-            and enemy.dash_direction.dot(
-                snapshot.guard.position - enemy.position
-            )
-            > 0.0
-        ]
-        guard_shield = False
-        guard_move = Vec2()
-        if (
-            dashing_guard
-            and snapshot.guard.shield_cooldown_ticks == 0
-        ):
-            charger = dashing_guard[0]
-            guard_move = Vec2(
-                -charger.dash_direction.x,
-                -charger.dash_direction.y,
-            )
-            guard_shield = True
-        else:
-            guard_facing = snapshot.guard.facing.normalized()
-            minimum_dot = math.cos(
-                math.radians(GUARD_ATTACK_HALF_ANGLE_DEGREES)
-            )
-            aligned_bloater = any(
-                (bloater.position - snapshot.guard.position).length()
-                <= GUARD_ATTACK_RANGE
-                and (
-                    (bloater.position - snapshot.guard.position).length() == 0.0
-                    or guard_facing.dot(
-                        (bloater.position - snapshot.guard.position).normalized()
-                    )
-                    >= minimum_dot - 1e-9
-                )
-                for bloater in bloaters
-            )
-            if aligned_bloater:
-                guard_move = Vec2()
-            else:
-                target = (
-                    aim_guard(snapshot, guard_prioritizes)
-                    if snapshot.guard.attack_cooldown_ticks <= 1
-                    else None
-                )
-                if target is not None:
-                    guard_move = target
-                else:
-                    offset = guard_home - snapshot.guard.position
-                    if offset.length() > 5.0:
-                        guard_move = offset.normalized()
-
-        session.step(
-            InputFrame(
-                guard=PlayerInput(
-                    move=guard_move,
-                    attack_held=not guard_shield,
-                    shield_held=guard_shield,
-                ),
-                engineer=PlayerInput(
-                    move=engineer_move,
-                    attack_held=engineer_attack,
-                ),
-            )
-        )
-    raise AssertionError("the wave did not reach the expected state")
 
 
 def start_wave_two_with_guard_at(session: GameSession, target: Vec2) -> None:

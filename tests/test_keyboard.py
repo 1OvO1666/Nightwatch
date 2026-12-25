@@ -106,3 +106,22 @@ def test_global_and_menu_edges_and_extra_steps_do_not_repeat_edges() -> None:
     cleared = keyboard.consume_frame(held(pygame.K_RETURN))
     assert cleared.confirm_pressed is False
     assert cleared.engineer.attack_pressed is False
+
+
+def test_w_s_and_both_arrow_keys_drive_the_shared_catalogue_highlight() -> None:
+    for key, expected_field in (
+        (pygame.K_w, "menu_previous_pressed"),
+        (pygame.K_UP, "menu_previous_pressed"),
+        (pygame.K_s, "menu_next_pressed"),
+        (pygame.K_DOWN, "menu_next_pressed"),
+    ):
+        keyboard = KeyboardInput()
+        press(keyboard, key)
+        frame = keyboard.consume_frame(held())
+        assert getattr(frame, expected_field) is True
+        other_field = (
+            "menu_next_pressed"
+            if expected_field == "menu_previous_pressed"
+            else "menu_previous_pressed"
+        )
+        assert getattr(frame, other_field) is False

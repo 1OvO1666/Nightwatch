@@ -3,7 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .geometry import Vec2
-from .snapshot import PlacementFailure, RepairTargetKind, Role
+from .data import UpgradeKind
+from .snapshot import (
+    CatalogueFailure,
+    PlacementFailure,
+    RepairTargetKind,
+    Role,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +206,35 @@ class RepairStopped:
     turret_id: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class CatalogueOpened:
+    """The engineer opened the shared upgrade catalogue in the intermission."""
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogueClosed:
+    """The intermission upgrade catalogue was closed."""
+
+
+@dataclass(frozen=True, slots=True)
+class UpgradePurchased:
+    """A player bought the next level of one upgrade with shared scrap."""
+
+    kind: UpgradeKind
+    level: int
+    cost: int
+    buyer: Role
+
+
+@dataclass(frozen=True, slots=True)
+class UpgradePurchaseRejected:
+    """A player could not buy the highlighted upgrade."""
+
+    kind: UpgradeKind
+    reason: CatalogueFailure
+    buyer: Role
+
+
 GameEvent = (
     GameStarted
     | GamePaused
@@ -228,4 +263,8 @@ GameEvent = (
     | TurretRestored
     | RepairStarted
     | RepairStopped
+    | CatalogueOpened
+    | CatalogueClosed
+    | UpgradePurchased
+    | UpgradePurchaseRejected
 )

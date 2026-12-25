@@ -438,24 +438,36 @@ def test_engineer_repairs_the_generator_at_45_hp_per_second_in_the_intermission(
     move_engineer_to(session, Vec2(580.0, 360.0))
     start_health = session.snapshot.generator.health
     events = []
+    # E must be held for 0.25 s next to the generator before repairing starts;
+    # releasing sooner would open the upgrade catalogue instead.
+    for tick in range(15):
+        result = session.step(
+            InputFrame(
+                engineer=PlayerInput(
+                    interact_held=True,
+                    interact_pressed=(tick == 0),
+                )
+            )
+        )
+        events.extend(result.events)
+    assert not session.snapshot.catalogue_open
+    assert result.snapshot.generator.health == pytest.approx(
+        start_health + 45.0 / 60.0
+    )
+    repair_start_health = result.snapshot.generator.health
     for _ in range(60):
         result = session.step(InputFrame(engineer=PlayerInput(interact_held=True)))
         events.extend(result.events)
     snapshot = session.snapshot
-    assert snapshot.generator.health == pytest.approx(start_health + 45.0)
+    assert snapshot.generator.health == pytest.approx(
+        repair_start_health + 45.0
+    )
     assert snapshot.engineer.repair_channel is not None
     assert snapshot.engineer.repair_channel.kind is RepairTargetKind.GENERATOR
-    assert snapshot.engineer.repair_channel.ticks == 60
+    assert snapshot.engineer.repair_channel.ticks == 61
     assert any(isinstance(e, RepairStarted) for e in events)
 
-    result = session.step()
-    assert session.snapshot.engineer.repair_channel is None
-    assert any(isinstance(e, RepairStopped) for e in result.events)
-    stopped_health = session.snapshot.generator.health
-    for _ in range(5):
-        session.step()
-    assert session.snapshot.generator.health == pytest.approx(stopped_health)
-
+    stopped_health = snapshot.generator.health
     result = session.step(
         InputFrame(
             engineer=PlayerInput(move=Vec2(-1.0, 0.0), interact_held=True)
@@ -464,6 +476,14 @@ def test_engineer_repairs_the_generator_at_45_hp_per_second_in_the_intermission(
     assert session.snapshot.engineer.repair_channel is None
     assert session.snapshot.generator.health == pytest.approx(stopped_health)
     assert result.snapshot.engineer.position.x < 580.0
+    assert any(isinstance(e, RepairStopped) for e in result.events)
+    result = session.step(
+        InputFrame(engineer=PlayerInput(interact_released=True))
+    )
+    assert result.snapshot.catalogue_open is False
+    for _ in range(5):
+        session.step()
+    assert session.snapshot.generator.health == pytest.approx(stopped_health)
 
     move_engineer_to(session, Vec2(760.0, 360.0))
     out_of_range_health = session.snapshot.generator.health
@@ -474,8 +494,19 @@ def test_engineer_repairs_the_generator_at_45_hp_per_second_in_the_intermission(
     assert session.snapshot.generator.health == pytest.approx(out_of_range_health)
 
     move_engineer_to(session, Vec2(580.0, 360.0))
-    before_actions = session.snapshot.generator.health
     events = []
+    for tick in range(15):
+        result = session.step(
+            InputFrame(
+                engineer=PlayerInput(
+                    interact_held=True,
+                    interact_pressed=(tick == 0),
+                )
+            )
+        )
+        events.extend(result.events)
+    assert session.snapshot.engineer.repair_channel is not None
+    before_actions = session.snapshot.generator.health
     for _ in range(10):
         result = session.step(
             InputFrame(
@@ -487,7 +518,9 @@ def test_engineer_repairs_the_generator_at_45_hp_per_second_in_the_intermission(
         )
         events.extend(result.events)
     snapshot = session.snapshot
-    assert snapshot.generator.health == pytest.approx(before_actions + 7.5)
+    assert snapshot.generator.health == pytest.approx(
+        before_actions + 10 * 45.0 / 60.0
+    )
     assert snapshot.projectiles == ()
     assert not any(isinstance(e, PulseFired) for e in events)
     assert snapshot.engineer.repair_channel is not None

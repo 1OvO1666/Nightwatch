@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
+import math
 
 from .geometry import DOWN, Vec2
 
@@ -64,7 +66,8 @@ BLOATER_EXPLOSION_PLAYER_DAMAGE = 50
 BLOATER_EXPLOSION_FACILITY_DAMAGE = 55
 
 # 0.46 s and 0.36 s rounded up to whole 60 Hz ticks.
-GUARD_ATTACK_COOLDOWN_TICKS = 28
+GUARD_ATTACK_COOLDOWN_SECONDS = 0.46
+GUARD_ATTACK_COOLDOWN_TICKS = math.ceil(GUARD_ATTACK_COOLDOWN_SECONDS * FIXED_FPS)
 GUARD_ATTACK_DAMAGE = 34
 GUARD_ATTACK_RANGE = 92.0
 GUARD_ATTACK_HALF_ANGLE_DEGREES = 55.0
@@ -96,11 +99,120 @@ GENERATOR_REPAIR_RANGE = 96.0
 REPAIR_HP_PER_SECOND = 45.0
 REPAIR_HP_PER_TICK = REPAIR_HP_PER_SECOND / FIXED_FPS
 
+# 0.25 s at 60 Hz: releasing E sooner presses the catalogue button; holding it
+# this long turns the same press into a channel repair.
+CATALOGUE_HOLD_TICKS = 15
+CATALOGUE_FEEDBACK_TICKS = 120
+
+# Upgrade effects, per level (levels are 0..3).
+GUARD_SLASH_DAMAGE_BONUS = 0.20
+GUARD_ATTACK_COOLDOWN_FACTOR = 0.88
+GUARD_SHIELD_DURATION_BONUS_TICKS = 30
+TURRET_CAP_BONUS = 1
+REPAIR_SPEED_BONUS = 0.25
+ENGINEER_PROJECTILE_RANGE_BONUS = 80.0
+GENERATOR_MAX_HEALTH_BONUS = 200
+GENERATOR_REGEN_PER_LEVEL = 2.0
+
 DOWNED_DURATION_TICKS = 300
 REVIVE_RANGE = 70.0
 REVIVE_TICKS = 90
 REVIVE_INVULNERABLE_TICKS = 90
 REVIVE_HEALTH_FRACTION = 0.5
+
+
+class UpgradeOwner(Enum):
+    GUARD = "guard"
+    ENGINEER = "engineer"
+    SHARED = "shared"
+
+
+class UpgradeKind(Enum):
+    GUARD_DAMAGE = "guard_damage"
+    GUARD_ATTACK_SPEED = "guard_attack_speed"
+    GUARD_SHIELD_DURATION = "guard_shield_duration"
+    TURRET_CAP = "turret_cap"
+    REPAIR_SPEED = "repair_speed"
+    PULSE_RANGE = "pulse_range"
+    GENERATOR_MAX_HEALTH = "generator_max_health"
+    GENERATOR_REGEN = "generator_regen"
+
+
+@dataclass(frozen=True, slots=True)
+class UpgradeDefinition:
+    """The fixed catalogue entry for one upgrade."""
+
+    kind: UpgradeKind
+    name: str
+    owner: UpgradeOwner
+    prices: tuple[int, int, int]
+    effect: str
+
+
+UPGRADES: tuple[UpgradeDefinition, ...] = (
+    UpgradeDefinition(
+        UpgradeKind.GUARD_DAMAGE,
+        "攻击力↑",
+        UpgradeOwner.GUARD,
+        (20, 55, 120),
+        "挥砍伤害每级 +20% 基础值",
+    ),
+    UpgradeDefinition(
+        UpgradeKind.GUARD_ATTACK_SPEED,
+        "攻速↑",
+        UpgradeOwner.GUARD,
+        (25, 65, 130),
+        "挥砍冷却每级 ×0.88",
+    ),
+    UpgradeDefinition(
+        UpgradeKind.GUARD_SHIELD_DURATION,
+        "格挡时间↑",
+        UpgradeOwner.GUARD,
+        (15, 45, 100),
+        "最长举盾每级 +0.5 秒",
+    ),
+    UpgradeDefinition(
+        UpgradeKind.TURRET_CAP,
+        "炮塔上限↑",
+        UpgradeOwner.ENGINEER,
+        (30, 80, 170),
+        "炮塔上限每级 +1 座",
+    ),
+    UpgradeDefinition(
+        UpgradeKind.REPAIR_SPEED,
+        "修理速度↑",
+        UpgradeOwner.ENGINEER,
+        (20, 55, 120),
+        "修理速度每级 +25% 基础值",
+    ),
+    UpgradeDefinition(
+        UpgradeKind.PULSE_RANGE,
+        "脉冲枪射程↑",
+        UpgradeOwner.ENGINEER,
+        (15, 40, 90),
+        "脉冲枪最大射程每级 +80 px",
+    ),
+    UpgradeDefinition(
+        UpgradeKind.GENERATOR_MAX_HEALTH,
+        "发电机血量上限↑",
+        UpgradeOwner.SHARED,
+        (25, 65, 130),
+        "上限每级 +200，同时当前生命 +200",
+    ),
+    UpgradeDefinition(
+        UpgradeKind.GENERATOR_REGEN,
+        "发电机自动回复↑",
+        UpgradeOwner.SHARED,
+        (20, 60, 120),
+        "每级 +2 HP/s，波次与整备期生效",
+    ),
+)
+
+UPGRADE_MAX_LEVEL = 3
+UPGRADE_COUNT = len(UPGRADES)
+UPGRADE_KINDS = tuple(definition.kind for definition in UPGRADES)
+UPGRADE_INDEX = {kind: index for index, kind in enumerate(UPGRADE_KINDS)}
+UPGRADES_BY_KIND = {definition.kind: definition for definition in UPGRADES}
 
 _SPAWN_MARGIN = 28.0
 _WAVE_SPAWN_STRIDE = 3
@@ -188,3 +300,42 @@ def scrap_reward(kind: EnemyKind) -> int:
     if kind is EnemyKind.BLOATER:
         return SCRAP_PER_BLOATER
     raise ValueError(f"unknown enemy kind: {kind!r}")
+
+
+def guard_slash_damage(level: int) -> float:
+    return GUARD_ATTACK_DAMAGE * (1.0 + GUARD_SLASH_DAMAGE_BONUS * level)
+
+
+def guard_attack_cooldown_ticks(level: int) -> int:
+    seconds = GUARD_ATTACK_COOLDOWN_SECONDS * (
+        GUARD_ATTACK_COOLDOWN_FACTOR**level
+    )
+    return math.ceil(seconds * FIXED_FPS)
+
+
+def guard_shield_duration_ticks(level: int) -> int:
+    return GUARD_SHIELD_DURATION_TICKS + GUARD_SHIELD_DURATION_BONUS_TICKS * level
+
+
+def turret_cap(level: int) -> int:
+    return TURRET_CAP + TURRET_CAP_BONUS * level
+
+
+def repair_hp_per_tick(level: int) -> float:
+    return (
+        REPAIR_HP_PER_SECOND
+        * (1.0 + REPAIR_SPEED_BONUS * level)
+        / FIXED_FPS
+    )
+
+
+def engineer_projectile_range(level: int) -> float:
+    return ENGINEER_PROJECTILE_RANGE + ENGINEER_PROJECTILE_RANGE_BONUS * level
+
+
+def generator_max_health(level: int) -> int:
+    return GENERATOR_MAX_HEALTH + GENERATOR_MAX_HEALTH_BONUS * level
+
+
+def generator_regen_per_tick(level: int) -> float:
+    return GENERATOR_REGEN_PER_LEVEL * level / FIXED_FPS

@@ -1,6 +1,10 @@
 """Nightwatch: a two-player, single-keyboard survival game."""
 
 from .core import (
+    CatalogueClosed,
+    CatalogueFailure,
+    CatalogueFeedback,
+    CatalogueOpened,
     EnemyDefeated,
     EnemyKind,
     EnemyMode,
@@ -50,6 +54,12 @@ from .core import (
     TurretPlacementRejected,
     TurretRestored,
     TurretSnapshot,
+    UPGRADES,
+    UpgradeDefinition,
+    UpgradeKind,
+    UpgradeOwner,
+    UpgradePurchaseRejected,
+    UpgradePurchased,
     Vec2,
     WaveStarted,
 )
@@ -57,6 +67,10 @@ from .core import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "CatalogueClosed",
+    "CatalogueFailure",
+    "CatalogueFeedback",
+    "CatalogueOpened",
     "EnemyDefeated",
     "EnemyKind",
     "EnemyMode",
@@ -106,6 +120,12 @@ __all__ = [
     "TurretPlacementRejected",
     "TurretRestored",
     "TurretSnapshot",
+    "UPGRADES",
+    "UpgradeDefinition",
+    "UpgradeKind",
+    "UpgradeOwner",
+    "UpgradePurchaseRejected",
+    "UpgradePurchased",
     "Vec2",
     "WaveStarted",
 ]
