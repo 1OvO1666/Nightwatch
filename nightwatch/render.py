@@ -27,6 +27,7 @@ from .core import (
     RepairChannelSnapshot,
     RepairTargetKind,
     Role,
+    SlashEffectSnapshot,
     SpawnWarning,
     TurretSnapshot,
     UpgradeKind,
@@ -39,8 +40,11 @@ from .core.data import (
     CHARGER_CHARGE_TICKS,
     DOWNED_DURATION_TICKS,
     FIXED_FPS,
+    GUARD_ATTACK_HALF_ANGLE_DEGREES,
+    GUARD_ATTACK_RANGE,
     GUARD_SHIELD_COOLDOWN_TICKS,
     GUARD_SHIELD_DURATION_TICKS,
+    GUARD_SLASH_EFFECT_TICKS,
     UPGRADES,
     UPGRADES_BY_KIND,
     UPGRADE_MAX_LEVEL,
@@ -149,6 +153,9 @@ REVIVE_BAR_FILL = (120, 230, 170)
 INVULNERABLE_RING = (255, 245, 200)
 PROJECTILE_GLOW = (255, 190, 80)
 PROJECTILE_CORE = (255, 248, 210)
+SLASH_FILL = (92, 196, 255)
+SLASH_EDGE = (244, 252, 255)
+SLASH_TRAIL = (120, 206, 255)
 READY_COLOUR = (132, 228, 170)
 NOT_READY_COLOUR = (180, 193, 214)
 DEFEAT_COLOUR = (255, 128, 128)
@@ -547,6 +554,8 @@ class Renderer:
             self._draw_enemy(enemy)
         for projectile in snapshot.projectiles:
             self._draw_projectile(projectile)
+        if snapshot.slash_effect is not None:
+            self._draw_slash_effect(snapshot.slash_effect)
         for player in snapshot.players:
             self._draw_player(player, shield_max_ticks=shield_max_ticks)
         self._draw_repair_channels(snapshot)
@@ -905,6 +914,60 @@ class Renderer:
         left = (base_x + px * spread, base_y + py * spread)
         right = (base_x - px * spread, base_y - py * spread)
         pygame.draw.polygon(self.surface, FACING_MARK, [tip, left, right])
+
+    def _draw_slash_effect(self, effect: SlashEffectSnapshot) -> None:
+        """Draw the guard's fading fan, in the direction of the swing."""
+        if effect.remaining_ticks <= 0:
+            return
+        life = effect.remaining_ticks / GUARD_SLASH_EFFECT_TICKS
+        fx, fy = effect.facing.x, effect.facing.y
+        if fx == 0.0 and fy == 0.0:
+            fx, fy = 0.0, 1.0
+        centre_angle = math.atan2(fy, fx)
+        half_angle = math.radians(GUARD_ATTACK_HALF_ANGLE_DEGREES)
+
+        # The blade sweeps outwards during the first half of the flash, then
+        # the whole fan simply fades away.
+        sweep = min(1.0, (1.0 - life) / 0.55)
+        radius = GUARD_ATTACK_RANGE * (0.62 + 0.38 * sweep)
+        inner = max(24.0, radius - 30.0)
+
+        pad = 8
+        half_size = int(math.ceil(GUARD_ATTACK_RANGE)) + pad
+        overlay = pygame.Surface((half_size * 2, half_size * 2), pygame.SRCALPHA)
+        origin = half_size
+        steps = 28
+        outer_arc: list[tuple[int, int]] = []
+        inner_arc: list[tuple[int, int]] = []
+        for index in range(steps + 1):
+            angle = centre_angle - half_angle + 2.0 * half_angle * index / steps
+            cos_a, sin_a = math.cos(angle), math.sin(angle)
+            outer_arc.append(
+                (round(origin + cos_a * radius), round(origin + sin_a * radius))
+            )
+            inner_arc.append(
+                (round(origin + cos_a * inner), round(origin + sin_a * inner))
+            )
+
+        pygame.draw.polygon(
+            overlay, (*SLASH_FILL, round(120 * life)), outer_arc + inner_arc[::-1]
+        )
+        pygame.draw.lines(
+            overlay, (*SLASH_FILL, round(90 * life)), False, outer_arc, 13
+        )
+        pygame.draw.lines(
+            overlay, (*SLASH_EDGE, round(255 * life)), False, outer_arc, 5
+        )
+        pygame.draw.lines(
+            overlay, (*SLASH_TRAIL, round(210 * life)), False, inner_arc, 2
+        )
+        self.surface.blit(
+            overlay,
+            (
+                round(effect.position.x) - half_size,
+                round(effect.position.y) - half_size,
+            ),
+        )
 
     def _draw_enemy(self, enemy: EnemySnapshot) -> None:
         if enemy.kind is EnemyKind.CRAWLER:

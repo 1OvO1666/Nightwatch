@@ -30,6 +30,7 @@ from nightwatch.core import (
 )
 from nightwatch.core.data import (
     GENERATOR_POSITION,
+    GUARD_SLASH_EFFECT_TICKS,
 )
 
 from helpers import (
@@ -171,6 +172,75 @@ def test_guard_holds_space_to_slash_on_a_0_46_second_cooldown() -> None:
             slash_ticks.append(session.snapshot.tick)
 
     assert slash_ticks == [1, 29, 57, 85, 113]
+
+
+def test_a_guard_slash_shows_a_fan_that_fades_in_the_swing_direction() -> None:
+    session = start_session()
+    before = session.snapshot
+    assert before.slash_effect is None
+
+    result = session.step(InputFrame(guard=PlayerInput(attack_pressed=True)))
+    effect = result.snapshot.slash_effect
+    assert effect is not None
+    assert effect.position == before.guard.position
+    assert effect.facing == before.guard.facing
+    assert effect.remaining_ticks == GUARD_SLASH_EFFECT_TICKS
+
+    # Turning while the fan is still visible must not rotate the swing.
+    result = session.step(InputFrame(guard=PlayerInput(move=Vec2(1.0, 0.0))))
+    turning = result.snapshot.slash_effect
+    assert turning is not None
+    assert turning.facing == before.guard.facing
+    assert turning.remaining_ticks == GUARD_SLASH_EFFECT_TICKS - 1
+
+    remaining = [turning.remaining_ticks]
+    for _ in range(GUARD_SLASH_EFFECT_TICKS - 2):
+        result = session.step()
+        effect = result.snapshot.slash_effect
+        assert effect is not None
+        remaining.append(effect.remaining_ticks)
+    assert remaining == list(range(GUARD_SLASH_EFFECT_TICKS - 1, 0, -1))
+
+    result = session.step()
+    assert result.snapshot.slash_effect is None
+
+
+def test_a_paused_game_freezes_the_slash_fan_and_escaping_clears_it() -> None:
+    session = start_session()
+    session.step(InputFrame(guard=PlayerInput(attack_pressed=True)))
+    effect = session.snapshot.slash_effect
+    assert effect is not None
+
+    paused = session.step(InputFrame(pause_pressed=True)).snapshot
+    assert paused.phase is Phase.PAUSED
+    assert paused.slash_effect == effect
+    for _ in range(10):
+        frozen = session.step().snapshot
+    assert frozen.slash_effect == effect
+
+    resumed = session.step(InputFrame(pause_pressed=True)).snapshot
+    assert resumed.phase is Phase.PLAYING
+    assert resumed.slash_effect == effect
+    after = session.step().snapshot
+    assert after.slash_effect is not None
+    assert after.slash_effect.remaining_ticks == effect.remaining_ticks - 1
+
+    session.step(InputFrame(pause_pressed=True))
+    title = session.step(InputFrame(cancel_pressed=True)).snapshot
+    assert title.phase is Phase.TITLE
+    assert title.slash_effect is None
+
+
+def test_a_blocked_guard_attack_does_not_show_a_slash_fan() -> None:
+    session = start_session()
+    session.step(InputFrame(guard=PlayerInput(shield_held=True)))
+    assert session.snapshot.guard.shield_active
+
+    result = session.step(
+        InputFrame(guard=PlayerInput(shield_held=True, attack_pressed=True))
+    )
+    assert not any(isinstance(event, GuardSlashed) for event in result.events)
+    assert result.snapshot.slash_effect is None
 
 
 def test_guard_slash_hits_every_crawler_in_its_facing_cone_within_92_pixels() -> None:

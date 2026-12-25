@@ -117,6 +117,61 @@ def test_renderer_draws_title_field_pause_and_reads_movement_from_the_snapshot()
     assert frame_bytes(surface) == pause_frame
 
 
+def test_renderer_draws_a_bright_slash_fan_in_front_of_the_guard() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+
+    active = session.step(
+        InputFrame(guard=PlayerInput(attack_pressed=True))
+    ).snapshot
+    effect = active.slash_effect
+    assert effect is not None
+
+    front_point = (505, 565)
+    behind_point = (480, 480)
+    side_point = (540, 520)
+    right_point = (525, 520)
+
+    renderer.draw(active)
+    lit_front = tuple(surface.get_at(front_point))
+    lit_behind = tuple(surface.get_at(behind_point))
+    lit_side = tuple(surface.get_at(side_point))
+    active_frame = frame_bytes(surface)
+
+    renderer.draw(replace(active, slash_effect=None))
+    plain_front = tuple(surface.get_at(front_point))
+    plain_behind = tuple(surface.get_at(behind_point))
+    plain_side = tuple(surface.get_at(side_point))
+    plain_right = tuple(surface.get_at(right_point))
+    plain_frame = frame_bytes(surface)
+
+    assert active_frame != plain_frame
+    assert sum(lit_front[:3]) > sum(plain_front[:3])
+    assert lit_behind == plain_behind
+    assert lit_side == plain_side
+
+    # The fan is anchored to the swing and keeps that swing's direction.
+    turned = replace(
+        active, slash_effect=replace(effect, facing=Vec2(1.0, 0.0))
+    )
+    renderer.draw(turned)
+    assert sum(tuple(surface.get_at(right_point))[:3]) > sum(plain_right[:3])
+    assert tuple(surface.get_at(front_point)) == plain_front
+
+    # Shortening the remaining ticks fades the fan; zero ticks draws nothing.
+    faded = replace(active, slash_effect=replace(effect, remaining_ticks=1))
+    renderer.draw(faded)
+    assert frame_bytes(surface) != active_frame
+
+    expired = replace(active, slash_effect=replace(effect, remaining_ticks=0))
+    renderer.draw(expired)
+    expired_frame = frame_bytes(surface)
+    renderer.draw(replace(active, slash_effect=None))
+    assert expired_frame == plain_frame
+
+
 def test_renderer_draws_combatants_warnings_hud_intermission_readiness_and_results() -> None:
     session = GameSession()
     session.step(InputFrame(confirm_pressed=True))

@@ -73,6 +73,15 @@ class PlacementFeedback:
 
 
 @dataclass(frozen=True, slots=True)
+class SlashEffectSnapshot:
+    """A guard swing that stays visible for a few fixed ticks."""
+
+    position: Vec2
+    facing: Vec2
+    remaining_ticks: int
+
+
+@dataclass(frozen=True, slots=True)
 class PlayerSnapshot:
     role: Role
     position: Vec2
@@ -187,6 +196,7 @@ class GameSnapshot:
     turrets: tuple[TurretSnapshot, ...] = ()
     turret_cap: int = TURRET_CAP
     placement_feedback: PlacementFeedback | None = None
+    slash_effect: SlashEffectSnapshot | None = None
     wave: int = 0
     wave_count: int = WAVE_COUNT
     enemies: tuple[EnemySnapshot, ...] = ()

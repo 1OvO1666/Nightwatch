@@ -55,6 +55,7 @@ from .data import (
     GUARD_SHIELD_COOLDOWN_TICKS,
     GUARD_SHIELD_DURATION_TICKS,
     GUARD_SHIELD_SPEED_MULTIPLIER,
+    GUARD_SLASH_EFFECT_TICKS,
     INITIAL_FACING,
     REVIVE_INVULNERABLE_TICKS,
     REVIVE_HEALTH_FRACTION,
@@ -137,6 +138,7 @@ from .snapshot import (
     RepairChannelSnapshot,
     RepairTargetKind,
     Role,
+    SlashEffectSnapshot,
     SpawnWarning,
     TurretSnapshot,
 )
@@ -300,6 +302,7 @@ def _advance_world(
 ) -> tuple[GameSnapshot, list[GameEvent]]:
     """Advance active play by one fixed 1/60 second step."""
     events: list[GameEvent] = []
+    snapshot = _tick_slash_effect(snapshot)
     anchored_roles, repair_target = _resolve_channels(snapshot, frame)
     guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
@@ -413,6 +416,18 @@ def _tick_placement_feedback(snapshot: GameSnapshot) -> GameSnapshot:
     return replace(
         snapshot,
         placement_feedback=replace(feedback, remaining_ticks=remaining),
+    )
+
+
+def _tick_slash_effect(snapshot: GameSnapshot) -> GameSnapshot:
+    effect = snapshot.slash_effect
+    if effect is None:
+        return snapshot
+    remaining = effect.remaining_ticks - 1
+    if remaining <= 0:
+        return replace(snapshot, slash_effect=None)
+    return replace(
+        snapshot, slash_effect=replace(effect, remaining_ticks=remaining)
     )
 
 
@@ -953,6 +968,7 @@ def _advance_intermission_world(
     repair_target: _RepairTarget | None,
     events: list[GameEvent],
 ) -> GameSnapshot:
+    snapshot = _tick_slash_effect(snapshot)
     guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
         snapshot,
@@ -1224,6 +1240,14 @@ def _guard_attack(
     )
     events: list[GameEvent] = [GuardSlashed(guard.position, guard.facing)]
     facing = guard.facing.normalized()
+    snapshot = replace(
+        snapshot,
+        slash_effect=SlashEffectSnapshot(
+            position=guard.position,
+            facing=facing,
+            remaining_ticks=GUARD_SLASH_EFFECT_TICKS,
+        ),
+    )
     minimum_dot = math.cos(math.radians(GUARD_ATTACK_HALF_ANGLE_DEGREES))
     target_ids: set[int] = set()
     slash_damage = guard_slash_damage(

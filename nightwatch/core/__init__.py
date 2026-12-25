@@ -62,6 +62,7 @@ from .snapshot import (
     RepairChannelSnapshot,
     RepairTargetKind,
     Role,
+    SlashEffectSnapshot,
     SpawnWarning,
     TurretSnapshot,
 )
@@ -113,6 +114,7 @@ __all__ = [
     "ReturnedToTitle",
     "ShieldBlocked",
     "Role",
+    "SlashEffectSnapshot",
     "SpawnWarning",
     "StepResult",
     "TurretDamaged",
