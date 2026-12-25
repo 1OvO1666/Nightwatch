@@ -229,6 +229,9 @@ class GameSnapshot:
     engineer_hold_ticks: int = 0
     engineer_long_press: bool = False
     engineer_hold_consumed: bool = False
+    guard_hold_ticks: int = 0
+    guard_long_press: bool = False
+    guard_hold_consumed: bool = False
 
     @property
     def players(self) -> tuple[PlayerSnapshot, PlayerSnapshot]:

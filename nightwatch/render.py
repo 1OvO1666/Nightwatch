@@ -67,6 +67,18 @@ class ControlHint:
     action: str
 
 
+SETTINGS_ROW_COUNT = 3
+
+
+@dataclass(frozen=True, slots=True)
+class SettingsView:
+    """Presentation state of the settings menu opened over title or pause."""
+
+    index: int = 0
+    fullscreen: bool = False
+    esc_pauses: bool = True
+
+
 TITLE_CONTROLS = (
     ControlHint("Enter", "开始守夜 · 工程师脉冲 / 就绪 / 目录购买"),
     ControlHint("W A S D", "守卫移动 · 目录上下移动"),
@@ -361,22 +373,33 @@ class Renderer:
 
     # -- public API --------------------------------------------------------
 
-    def draw(self, snapshot: GameSnapshot, *, muted: bool = False) -> None:
+    def draw(
+        self,
+        snapshot: GameSnapshot,
+        *,
+        muted: bool = False,
+        settings: SettingsView | None = None,
+        notice: str | None = None,
+    ) -> None:
         self._muted = muted
         if snapshot.phase is Phase.TITLE:
             self._draw_title()
-            return
-        self._draw_field(snapshot)
-        if snapshot.phase is Phase.INTERMISSION:
-            self._draw_intermission_overlay(snapshot)
-        elif snapshot.phase is Phase.PLAYING and snapshot.catalogue_open:
-            self._draw_catalogue_overlay(snapshot)
-        elif snapshot.phase is Phase.VICTORY:
-            self._draw_result_overlay(snapshot, victory=True)
-        elif snapshot.phase is Phase.DEFEAT:
-            self._draw_result_overlay(snapshot, victory=False)
-        elif snapshot.phase is Phase.PAUSED:
-            self._draw_pause_overlay()
+        else:
+            self._draw_field(snapshot)
+            if snapshot.phase is Phase.INTERMISSION:
+                self._draw_intermission_overlay(snapshot)
+            elif snapshot.phase is Phase.PLAYING and snapshot.catalogue_open:
+                self._draw_catalogue_overlay(snapshot)
+            elif snapshot.phase is Phase.VICTORY:
+                self._draw_result_overlay(snapshot, victory=True)
+            elif snapshot.phase is Phase.DEFEAT:
+                self._draw_result_overlay(snapshot, victory=False)
+            elif snapshot.phase is Phase.PAUSED:
+                self._draw_pause_overlay()
+        if settings is not None:
+            self._draw_settings_overlay(settings)
+        if notice is not None:
+            self._draw_notice(notice)
 
     # -- text helpers ------------------------------------------------------
 
@@ -1587,7 +1610,7 @@ class Renderer:
             anchor="midright",
             bold=True,
         )
-        self._text("归属", 15, MUTED_TEXT, (124.0, 146.0), anchor="midleft")
+        self._text("适用", 15, MUTED_TEXT, (124.0, 146.0), anchor="midleft")
         self._text("升级", 15, MUTED_TEXT, (216.0, 146.0), anchor="midleft")
         self._text("等级", 15, MUTED_TEXT, (420.0, 146.0), anchor="midleft")
         self._text("效果", 15, MUTED_TEXT, (600.0, 146.0), anchor="midleft")
@@ -1738,7 +1761,7 @@ class Renderer:
                 bold=True,
             )
         self._text(
-            "W/S 或 ↑/↓ 移动高亮 · 空格：守卫购买 · Enter：工程师购买 · E / Esc：关闭",
+            "W/S 或 ↑/↓ 移动高亮 · 空格 / Enter：两人都可购买 · E / Esc：关闭",
             17,
             BODY_TEXT,
             (640.0, 614.0),
@@ -1813,3 +1836,72 @@ class Renderer:
         hint = pygame.Surface((width, height), pygame.SRCALPHA)
         pygame.draw.rect(hint, PANEL_GLOW, panel, width=1, border_radius=18)
         self.surface.blit(hint, (0, 0))
+
+    def _draw_settings_overlay(self, view: SettingsView) -> None:
+        width, height = WINDOW_SIZE
+        veil = pygame.Surface((width, height), pygame.SRCALPHA)
+        veil.fill((3, 7, 17, 180))
+        self.surface.blit(veil, (0, 0))
+
+        panel = pygame.Rect(400, 210, 480, 300)
+        self._draw_panel(panel)
+        self._text("设置", 34, ACCENT_GOLD, (640.0, 250.0), bold=True)
+
+        rows = (
+            ("全屏显示", "开" if view.fullscreen else "关"),
+            ("Esc 暂停", "开" if view.esc_pauses else "关"),
+            ("返回", ""),
+        )
+        for index, (label, value) in enumerate(rows):
+            y = 316.0 + index * 44.0
+            row = pygame.Rect(432, round(y) - 18, 416, 36)
+            if index == view.index:
+                pygame.draw.rect(
+                    self.surface,
+                    CATALOGUE_ROW_HIGHLIGHT_FILL,
+                    row,
+                    border_radius=8,
+                )
+                pygame.draw.rect(
+                    self.surface,
+                    CATALOGUE_ROW_HIGHLIGHT_EDGE,
+                    row,
+                    width=2,
+                    border_radius=8,
+                )
+            self._text(
+                label,
+                20,
+                BODY_TEXT,
+                (456.0, y),
+                anchor="midleft",
+                bold=index == view.index,
+            )
+            if value:
+                self._text(
+                    value,
+                    20,
+                    ACCENT_GOLD,
+                    (824.0, y),
+                    anchor="midright",
+                    bold=True,
+                )
+
+        self._text(
+            "W/S 或 ↑/↓ 选择 · 空格 / Enter 切换 / 确认 · Esc 或 O 返回",
+            15,
+            MUTED_TEXT,
+            (640.0, 478.0),
+        )
+
+    def _draw_notice(self, text: str) -> None:
+        image = self._font(18, True).render(text, True, BODY_TEXT)
+        rect = image.get_rect(center=(WINDOW_SIZE[0] // 2, 684))
+        panel = rect.inflate(32, 16)
+        banner = pygame.Surface(panel.size, pygame.SRCALPHA)
+        pygame.draw.rect(
+            banner, (8, 15, 30, 232), banner.get_rect(), border_radius=10
+        )
+        self.surface.blit(banner, panel.topleft)
+        pygame.draw.rect(self.surface, PANEL_EDGE, panel, width=1, border_radius=10)
+        self.surface.blit(image, rect)

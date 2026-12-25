@@ -23,6 +23,14 @@ class GameSession:
         self._snapshot = initial_snapshot()
         self._events: tuple[GameEvent, ...] = ()
 
+    @classmethod
+    def restore(cls, snapshot: GameSnapshot) -> "GameSession":
+        """Build a session that continues from a restored snapshot."""
+        session = cls()
+        session._snapshot = snapshot
+        session._events = ()
+        return session
+
     @property
     def snapshot(self) -> GameSnapshot:
         return self._snapshot
@@ -43,7 +51,9 @@ class GameSession:
                 snapshot = initial_snapshot(Phase.PLAYING)
                 events.append(GameStarted())
         elif snapshot.phase in (Phase.PLAYING, Phase.INTERMISSION):
-            if frame.pause_pressed:
+            if frame.pause_pressed and not (
+                snapshot.catalogue_open and frame.cancel_pressed
+            ):
                 snapshot = replace(
                     snapshot,
                     phase=Phase.PAUSED,

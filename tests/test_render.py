@@ -30,6 +30,7 @@ from nightwatch.render import (
     TITLE_CONTROLS,
     WINDOW_SIZE,
     Renderer,
+    SettingsView,
     _catalogue_failure_text,
 )
 
@@ -612,6 +613,31 @@ def test_renderer_draws_the_view_only_catalogue_during_a_combat_wave() -> None:
         )
     )
     assert frame_bytes(surface) != opened_frame
+
+
+def test_renderer_draws_the_settings_overlay_and_notice_toast() -> None:
+    session = GameSession()
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+
+    renderer.draw(session.snapshot)
+    plain_frame = frame_bytes(surface)
+
+    renderer.draw(
+        session.snapshot,
+        settings=SettingsView(index=0, fullscreen=False, esc_pauses=True),
+    )
+    overlay_frame = frame_bytes(surface)
+    assert overlay_frame != plain_frame
+
+    renderer.draw(
+        session.snapshot,
+        settings=SettingsView(index=1, fullscreen=True, esc_pauses=False),
+    )
+    assert frame_bytes(surface) != overlay_frame
+
+    renderer.draw(session.snapshot, notice="已存档 · 第 1 波")
+    assert frame_bytes(surface) != plain_frame
 
 
 def test_renderer_distinguishes_shield_states_guidance_and_defeat_reasons() -> None:

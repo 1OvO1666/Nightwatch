@@ -255,7 +255,7 @@ def test_tapping_e_far_from_the_generator_opens_the_catalogue() -> None:
     assert any(isinstance(event, CatalogueOpened) for event in result.events)
 
 
-def test_guards_e_tap_near_the_generator_cannot_open_the_catalogue() -> None:
+def test_guard_taps_e_to_open_the_catalogue() -> None:
     session = start_session()
     clear_wave_one(session)
 
@@ -266,8 +266,8 @@ def test_guards_e_tap_near_the_generator_cannot_open_the_catalogue() -> None:
     )
     result = session.step(InputFrame(guard=PlayerInput(interact_released=True)))
 
-    assert result.snapshot.catalogue_open is False
-    assert not any(isinstance(event, CatalogueOpened) for event in result.events)
+    assert result.snapshot.catalogue_open is True
+    assert any(isinstance(event, CatalogueOpened) for event in result.events)
 
 
 def test_engineer_taps_e_in_combat_to_open_a_view_only_catalogue() -> None:
@@ -583,6 +583,20 @@ def test_escape_only_closes_the_open_catalogue() -> None:
     assert result.snapshot.catalogue_open is False
 
 
+def test_escape_with_a_queued_pause_only_closes_the_open_catalogue() -> None:
+    session = start_session()
+    clear_wave_one(session)
+    open_catalogue(session)
+
+    result = session.step(
+        InputFrame(pause_pressed=True, cancel_pressed=True)
+    )
+
+    assert result.snapshot.phase is Phase.INTERMISSION
+    assert result.snapshot.catalogue_open is False
+    assert any(isinstance(event, CatalogueClosed) for event in result.events)
+
+
 # ---------------------------------------------------------------------------
 # The fixed catalogue: entries, prices and budgets
 # ---------------------------------------------------------------------------
@@ -660,30 +674,14 @@ def test_both_players_move_the_same_highlight_with_menu_edges(catalogue_session)
 # ---------------------------------------------------------------------------
 
 
-def test_only_the_owner_can_buy_exclusive_upgrades_and_both_buy_shared_ones(
+def test_either_role_can_buy_exclusive_upgrades_and_both_buy_shared_ones(
     catalogue_session,
 ) -> None:
     session = catalogue_session
     assert session.snapshot.scrap == 328
 
+    # The engineer buys a guard-exclusive upgrade.
     result = buy(session, Role.ENGINEER)
-    assert result.snapshot.catalogue_open is True
-    assert result.snapshot.upgrade_level(UpgradeKind.GUARD_DAMAGE) == 0
-    assert result.snapshot.scrap == 328
-    assert result.snapshot.catalogue_feedback is not None
-    assert (
-        result.snapshot.catalogue_feedback.failure
-        is CatalogueFailure.WRONG_ROLE
-    )
-    assert any(
-        isinstance(event, UpgradePurchaseRejected)
-        and event.kind is UpgradeKind.GUARD_DAMAGE
-        and event.reason is CatalogueFailure.WRONG_ROLE
-        and event.buyer is Role.ENGINEER
-        for event in result.events
-    )
-
-    result = buy(session, Role.GUARD)
     assert result.snapshot.catalogue_open is True
     assert result.snapshot.upgrade_level(UpgradeKind.GUARD_DAMAGE) == 1
     assert result.snapshot.scrap == 328 - 20 == 308
@@ -693,23 +691,23 @@ def test_only_the_owner_can_buy_exclusive_upgrades_and_both_buy_shared_ones(
         and event.kind is UpgradeKind.GUARD_DAMAGE
         and event.level == 1
         and event.cost == 20
-        and event.buyer is Role.GUARD
+        and event.buyer is Role.ENGINEER
         for event in result.events
     )
 
+    # The guard buys an engineer-exclusive upgrade.
     highlight(session, UpgradeKind.TURRET_CAP)
     result = buy(session, Role.GUARD)
-    assert result.snapshot.upgrade_level(UpgradeKind.TURRET_CAP) == 0
-    assert result.snapshot.scrap == 308
-    assert (
-        result.snapshot.catalogue_feedback.failure
-        is CatalogueFailure.WRONG_ROLE
-    )
-
-    result = buy(session, Role.ENGINEER)
+    assert result.snapshot.catalogue_open is True
     assert result.snapshot.upgrade_level(UpgradeKind.TURRET_CAP) == 1
     assert result.snapshot.scrap == 308 - 30 == 278
     assert result.snapshot.catalogue_feedback is None
+    assert any(
+        isinstance(event, UpgradePurchased)
+        and event.kind is UpgradeKind.TURRET_CAP
+        and event.buyer is Role.GUARD
+        for event in result.events
+    )
 
     highlight(session, UpgradeKind.GENERATOR_REGEN)
     result = buy(session, Role.ENGINEER)
@@ -803,14 +801,14 @@ def test_insufficient_scrap_rejects_the_purchase_without_deducting(
     )
 
 
-def test_wrong_role_takes_precedence_over_other_rejections(catalogue_session) -> None:
+def test_max_level_rejection_applies_to_both_buyers(catalogue_session) -> None:
     session = catalogue_session
     highlight(session, UpgradeKind.TURRET_CAP)
     for _ in range(3):
         buy(session, Role.ENGINEER)
-    # Now the expensive engineer-only item is maxed and scrap is low.
+    # Now the expensive engineer-focused item is maxed and scrap is low.
     result = buy(session, Role.GUARD)
-    assert result.snapshot.catalogue_feedback.failure is CatalogueFailure.WRONG_ROLE
+    assert result.snapshot.catalogue_feedback.failure is CatalogueFailure.MAX_LEVEL
     assert result.snapshot.upgrade_level(UpgradeKind.TURRET_CAP) == 3
     assert result.snapshot.scrap == 48
 
@@ -819,7 +817,11 @@ def test_catalogue_feedback_expires_while_the_catalogue_stays_open(
     catalogue_session,
 ) -> None:
     session = catalogue_session
-    result = buy(session, Role.ENGINEER)
+    highlight(session, UpgradeKind.GUARD_DAMAGE)
+    for _ in range(3):
+        result = buy(session, Role.GUARD)
+        assert result.snapshot.catalogue_feedback is None
+    result = buy(session, Role.GUARD)
     assert result.snapshot.catalogue_feedback is not None
     remaining = result.snapshot.catalogue_feedback.remaining_ticks
 

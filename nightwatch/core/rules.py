@@ -411,6 +411,9 @@ def _begin_wave(snapshot: GameSnapshot, wave: int) -> GameSnapshot:
         engineer_hold_ticks=0,
         engineer_long_press=False,
         engineer_hold_consumed=False,
+        guard_hold_ticks=0,
+        guard_long_press=False,
+        guard_hold_consumed=False,
     )
 
 
@@ -817,16 +820,6 @@ def _tick_catalogue_feedback(snapshot: GameSnapshot) -> GameSnapshot:
     )
 
 
-def _buyer_may_buy(owner: UpgradeOwner, buyer: Role) -> bool:
-    if owner is UpgradeOwner.SHARED:
-        return True
-    if owner is UpgradeOwner.GUARD:
-        return buyer is Role.GUARD
-    if owner is UpgradeOwner.ENGINEER:
-        return buyer is Role.ENGINEER
-    return False
-
-
 def _purchase_failure(
     snapshot: GameSnapshot, buyer: Role, kind: UpgradeKind
 ) -> CatalogueFailure | None:
@@ -834,8 +827,6 @@ def _purchase_failure(
         return CatalogueFailure.NOT_INTERMISSION
     definition = UPGRADES_BY_KIND[kind]
     level = snapshot.upgrade_level(kind)
-    if not _buyer_may_buy(definition.owner, buyer):
-        return CatalogueFailure.WRONG_ROLE
     # Buying always targets the next level, so a level cannot be skipped.
     if level >= UPGRADE_MAX_LEVEL:
         return CatalogueFailure.MAX_LEVEL
@@ -891,75 +882,109 @@ def _attempt_purchase(
     return snapshot
 
 
-def _advance_catalogue_hold(
-    snapshot: GameSnapshot, frame: InputFrame
-) -> tuple[GameSnapshot, list[GameEvent], bool]:
-    """Advance the engineer's E press: a tap opens the catalogue, a long
-    hold becomes a repair (or revive) request."""
-    engineer_input = frame.engineer
-    held = engineer_input.interact_held
-    eligible = (
-        not snapshot.engineer.downed
-        and Role.ENGINEER not in _revive_channelers(snapshot, frame)
-    )
-    hold_ticks = snapshot.engineer_hold_ticks
-    long_press = snapshot.engineer_long_press
-    consumed = snapshot.engineer_hold_consumed
+def _advance_one_hold(
+    *,
+    held: bool,
+    pressed: bool,
+    eligible: bool,
+    hold_ticks: int,
+    long_press: bool,
+    consumed: bool,
+) -> tuple[int, bool, bool, bool]:
+    """Advance one player's E gesture.
 
+    Returns ``(ticks, long_press, consumed, opened)``. Releasing a tap opens
+    the catalogue; holding to the threshold is a channel gesture and never
+    opens on release.
+    """
     if not held:
         if (
             eligible
             and not consumed
-            and (hold_ticks > 0 or engineer_input.interact_pressed)
+            and (hold_ticks > 0 or pressed)
         ):
-            return (
-                replace(
-                    snapshot,
-                    catalogue_open=True,
-                    catalogue_feedback=None,
-                    engineer_hold_ticks=0,
-                    engineer_long_press=False,
-                    engineer_hold_consumed=False,
-                ),
-                [CatalogueOpened()],
-                True,
-            )
+            return 0, False, False, True
         if hold_ticks or long_press or consumed:
-            return (
-                replace(
-                    snapshot,
-                    engineer_hold_ticks=0,
-                    engineer_long_press=False,
-                    engineer_hold_consumed=False,
-                ),
-                [],
-                False,
-            )
-        return snapshot, [], False
+            return 0, False, False, False
+        return 0, False, False, False
 
     if consumed or long_press:
-        return snapshot, [], False
+        return hold_ticks, long_press, consumed, False
 
     if not eligible:
-        if hold_ticks:
-            snapshot = replace(snapshot, engineer_hold_ticks=0)
-        return snapshot, [], False
+        return 0, long_press, consumed, False
 
     if hold_ticks == 0:
         hold_ticks = 1
     else:
         hold_ticks += 1
     if hold_ticks >= CATALOGUE_HOLD_TICKS:
-        return (
-            replace(
-                snapshot,
-                engineer_hold_ticks=0,
-                engineer_long_press=True,
-            ),
-            [],
-            False,
-        )
-    return replace(snapshot, engineer_hold_ticks=hold_ticks), [], False
+        return 0, True, consumed, False
+    return hold_ticks, long_press, consumed, False
+
+
+def _advance_catalogue_hold(
+    snapshot: GameSnapshot, frame: InputFrame
+) -> tuple[GameSnapshot, list[GameEvent], bool]:
+    """Advance both players' E gestures.
+
+    Either player can short-tap E to open the catalogue. Holding E for a
+    quarter second is a channel gesture instead: repair for the engineer,
+    revive for whoever is next to a downed teammate.
+    """
+    revive_channelers = _revive_channelers(snapshot, frame)
+
+    guard_ticks, guard_long, guard_consumed, guard_opened = _advance_one_hold(
+        held=frame.guard.interact_held,
+        pressed=frame.guard.interact_pressed,
+        eligible=not snapshot.guard.downed
+        and Role.GUARD not in revive_channelers,
+        hold_ticks=snapshot.guard_hold_ticks,
+        long_press=snapshot.guard_long_press,
+        consumed=snapshot.guard_hold_consumed,
+    )
+    (
+        engineer_ticks,
+        engineer_long,
+        engineer_consumed,
+        engineer_opened,
+    ) = _advance_one_hold(
+        held=frame.engineer.interact_held,
+        pressed=frame.engineer.interact_pressed,
+        eligible=not snapshot.engineer.downed
+        and Role.ENGINEER not in revive_channelers,
+        hold_ticks=snapshot.engineer_hold_ticks,
+        long_press=snapshot.engineer_long_press,
+        consumed=snapshot.engineer_hold_consumed,
+    )
+
+    snapshot = replace(
+        snapshot,
+        guard_hold_ticks=guard_ticks,
+        guard_long_press=guard_long,
+        guard_hold_consumed=guard_consumed,
+        engineer_hold_ticks=engineer_ticks,
+        engineer_long_press=engineer_long,
+        engineer_hold_consumed=engineer_consumed,
+    )
+    if not (guard_opened or engineer_opened):
+        return snapshot, [], False
+
+    return (
+        replace(
+            snapshot,
+            catalogue_open=True,
+            catalogue_feedback=None,
+            guard_hold_ticks=0,
+            guard_long_press=False,
+            guard_hold_consumed=False,
+            engineer_hold_ticks=0,
+            engineer_long_press=False,
+            engineer_hold_consumed=False,
+        ),
+        [CatalogueOpened()],
+        True,
+    )
 
 
 def _advance_open_catalogue(
@@ -986,10 +1011,13 @@ def _advance_open_catalogue(
             snapshot,
             catalogue_open=False,
             catalogue_feedback=None,
+            guard_hold_ticks=0,
             engineer_hold_ticks=0,
             # The E press that closed the catalogue is consumed; a continued
             # hold must not be re-read as a repair request.
+            guard_long_press=False,
             engineer_long_press=False,
+            guard_hold_consumed=e_consumed,
             engineer_hold_consumed=e_consumed,
         )
 

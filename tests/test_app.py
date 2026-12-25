@@ -8,6 +8,7 @@ import pygame
 from nightwatch.audio import AudioPlayer, SOUND_NAMES
 from nightwatch.app import FPS, GameApp
 from nightwatch.core import FIXED_DT, Phase
+from nightwatch.savegame import load_snapshot
 
 
 def post_key(key: int) -> None:
@@ -250,5 +251,146 @@ def test_app_switches_text_input_off_at_startup_and_when_focus_returns(
         app.pump_events()
 
         assert calls == ["stop"], "focus gained must disable IME text input again"
+    finally:
+        pygame.quit()
+
+
+def test_f11_toggles_fullscreen_and_back(monkeypatch) -> None:
+    app = GameApp()
+    try:
+        calls = []
+        original_screen = app.screen
+
+        def recording_set_mode(size, flags=0):
+            calls.append((tuple(size), flags))
+            return original_screen
+
+        monkeypatch.setattr(pygame.display, "set_mode", recording_set_mode)
+
+        post_key(pygame.K_F11)
+        app.pump_events()
+        assert app.fullscreen is True
+        assert calls[-1][0] == (1280, 720)
+        assert calls[-1][1] & pygame.FULLSCREEN
+
+        post_key(pygame.K_F11)
+        app.pump_events()
+        assert app.fullscreen is False
+        assert calls[-1][1] == 0
+    finally:
+        pygame.quit()
+
+
+def test_o_opens_settings_and_space_toggles_the_esc_pause_setting() -> None:
+    app = GameApp()
+    try:
+        post_key(pygame.K_o)
+        app.pump_events()
+        assert app.settings_open is True
+
+        post_key(pygame.K_s)
+        app.pump_events()
+        assert app.settings_index == 1
+
+        post_key(pygame.K_SPACE)
+        app.pump_events()
+        assert app.esc_pauses is False
+        assert app.keyboard.esc_pauses is False
+
+        post_key(pygame.K_SPACE)
+        app.pump_events()
+        assert app.esc_pauses is True
+        assert app.keyboard.esc_pauses is True
+
+        post_key(pygame.K_ESCAPE)
+        app.pump_events()
+        assert app.settings_open is False
+        assert app.session.snapshot.phase is Phase.TITLE
+    finally:
+        pygame.quit()
+
+
+def test_escape_in_play_pauses_and_paused_escape_still_returns_to_title() -> None:
+    app = GameApp()
+    try:
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+
+        post_key(pygame.K_ESCAPE)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PAUSED
+
+        post_key(pygame.K_ESCAPE)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.TITLE
+    finally:
+        pygame.quit()
+
+
+def test_turning_off_the_esc_pause_setting_leaves_play_running() -> None:
+    app = GameApp()
+    try:
+        app.esc_pauses = False
+        app.keyboard.esc_pauses = False
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        tick = app.session.snapshot.tick
+
+        post_key(pygame.K_ESCAPE)
+        app.pump_events()
+        app.advance(FIXED_DT)
+
+        assert app.session.snapshot.phase is Phase.PLAYING
+        assert app.session.snapshot.tick == tick + 1
+    finally:
+        pygame.quit()
+
+
+def test_f5_saves_and_f9_restores_the_run_through_the_app(tmp_path) -> None:
+    path = tmp_path / "save.json"
+    app = GameApp(save_path=path)
+    try:
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT * 5)
+        saved = app.session.snapshot
+        assert saved.phase is Phase.PLAYING
+
+        post_key(pygame.K_F5)
+        app.pump_events()
+        assert path.exists()
+        assert load_snapshot(path) == saved
+        assert "已存档" in (app._notice or "")
+
+        app.advance(FIXED_DT * 10)
+        assert app.session.snapshot != saved
+
+        post_key(pygame.K_F9)
+        app.pump_events()
+        assert app.session.snapshot == saved
+        assert "已读档" in (app._notice or "")
+
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.tick == saved.tick + 1
+    finally:
+        pygame.quit()
+
+
+def test_f9_with_a_broken_save_shows_a_notice_instead_of_crashing(tmp_path) -> None:
+    path = tmp_path / "save.json"
+    path.write_text("not json", encoding="utf-8")
+    app = GameApp(save_path=path)
+    try:
+        before = app.session.snapshot
+        post_key(pygame.K_F9)
+        app.pump_events()
+
+        assert app.session.snapshot == before
+        assert app._notice == "存档无法读取"
     finally:
         pygame.quit()

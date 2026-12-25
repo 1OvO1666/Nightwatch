@@ -6,16 +6,26 @@ an accumulator, and hands immutable snapshots to the procedural renderer.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pygame
 
 from .audio import AudioPlayer
 from .core import FIXED_DT, GameSession, Phase
 from .keyboard import KeyboardInput
-from .render import GAME_TITLE, WINDOW_SIZE, Renderer
+from .render import (
+    GAME_TITLE,
+    SETTINGS_ROW_COUNT,
+    WINDOW_SIZE,
+    Renderer,
+    SettingsView,
+)
+from .savegame import default_save_path, load_snapshot, save_snapshot
 
 FPS = 60
 MAX_FRAME_SECONDS = 0.25
 _STEP_EPSILON = 1e-12
+_NOTICE_FRAMES = 180
 
 
 def _quiet_ime() -> None:
@@ -34,7 +44,7 @@ def _quiet_ime() -> None:
 class GameApp:
     """Window, clock and input loop around the pure-Python rules core."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, save_path: Path | str | None = None) -> None:
         pygame.display.init()
         pygame.font.init()
         self.screen = pygame.display.set_mode(WINDOW_SIZE)
@@ -42,12 +52,96 @@ class GameApp:
         _quiet_ime()
         self.clock = pygame.time.Clock()
         self.session = GameSession()
-        self.keyboard = KeyboardInput()
+        self.esc_pauses = True
+        self.keyboard = KeyboardInput(esc_pauses=self.esc_pauses)
         self.renderer = Renderer(self.screen)
         self.audio = AudioPlayer()
+        self.fullscreen = False
+        self.settings_open = False
+        self.settings_index = 0
+        self.save_path = (
+            Path(save_path) if save_path is not None else default_save_path()
+        )
+        self._notice: str | None = None
+        self._notice_frames = 0
         self._accumulator = 0.0
         self._running = True
         self.draw()
+
+    # -- notices -----------------------------------------------------------
+
+    def _set_notice(self, text: str) -> None:
+        self._notice = text
+        self._notice_frames = _NOTICE_FRAMES
+
+    # -- window ------------------------------------------------------------
+
+    def set_fullscreen(self, fullscreen: bool) -> None:
+        """Switch between the 1280x720 window and a scaled fullscreen view."""
+        if fullscreen == self.fullscreen:
+            return
+        self.fullscreen = fullscreen
+        flags = (pygame.FULLSCREEN | pygame.SCALED) if fullscreen else 0
+        self.screen = pygame.display.set_mode(WINDOW_SIZE, flags)
+        self.renderer.surface = self.screen
+        _quiet_ime()
+        self._set_notice("已切换到全屏" if fullscreen else "已返回窗口模式")
+
+    # -- settings ----------------------------------------------------------
+
+    def _handle_settings_key(self, key: int) -> None:
+        if key in (pygame.K_ESCAPE, pygame.K_o):
+            self.settings_open = False
+        elif key in (pygame.K_w, pygame.K_UP):
+            self.settings_index = (self.settings_index - 1) % SETTINGS_ROW_COUNT
+        elif key in (pygame.K_s, pygame.K_DOWN):
+            self.settings_index = (self.settings_index + 1) % SETTINGS_ROW_COUNT
+        elif key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
+            if self.settings_index == 0:
+                self.set_fullscreen(not self.fullscreen)
+            elif self.settings_index == 1:
+                self.esc_pauses = not self.esc_pauses
+                self.keyboard.esc_pauses = self.esc_pauses
+                self._set_notice(
+                    "Esc 暂停：开启" if self.esc_pauses else "Esc 暂停：关闭"
+                )
+            else:
+                self.settings_open = False
+
+    # -- save / load -------------------------------------------------------
+
+    def quick_save(self) -> None:
+        snapshot = self.session.snapshot
+        if snapshot.phase not in (
+            Phase.PLAYING,
+            Phase.INTERMISSION,
+            Phase.PAUSED,
+        ):
+            self._set_notice("当前不在可以存档的局面")
+            return
+        try:
+            save_snapshot(snapshot, self.save_path)
+        except (OSError, TypeError, ValueError):
+            self._set_notice("存档失败：无法写入存档文件")
+            return
+        self._set_notice(f"已存档 · 第 {snapshot.wave} 波")
+
+    def quick_load(self) -> None:
+        try:
+            snapshot = load_snapshot(self.save_path)
+        except FileNotFoundError:
+            self._set_notice("还没有存档")
+            return
+        except (OSError, ValueError, TypeError, KeyError):
+            self._set_notice("存档无法读取")
+            return
+        self.session = GameSession.restore(snapshot)
+        self.settings_open = False
+        self._accumulator = 0.0
+        self.keyboard = KeyboardInput(esc_pauses=self.esc_pauses)
+        self._set_notice(f"已读档 · 第 {snapshot.wave} 波")
+
+    # -- event pump --------------------------------------------------------
 
     def pump_events(self) -> None:
         for event in pygame.event.get():
@@ -56,6 +150,28 @@ class GameApp:
                 continue
             if event.type == pygame.WINDOWFOCUSGAINED:
                 _quiet_ime()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_F11:
+                    self.set_fullscreen(not self.fullscreen)
+                    continue
+                if event.key == pygame.K_F5:
+                    self.quick_save()
+                    continue
+                if event.key == pygame.K_F9:
+                    self.quick_load()
+                    continue
+                if self.settings_open:
+                    self._handle_settings_key(event.key)
+                    continue
+                if event.key == pygame.K_o and self.session.snapshot.phase in (
+                    Phase.TITLE,
+                    Phase.PAUSED,
+                ):
+                    self.settings_open = True
+                    self.settings_index = 0
+                    continue
+            if self.settings_open:
+                continue
             self.keyboard.handle_event(event)
 
     def advance(self, elapsed_seconds: float) -> None:
@@ -88,8 +204,19 @@ class GameApp:
             self.audio.play_events(result.events)
 
     def draw(self) -> None:
+        settings = None
+        if self.settings_open:
+            settings = SettingsView(
+                index=self.settings_index,
+                fullscreen=self.fullscreen,
+                esc_pauses=self.esc_pauses,
+            )
+        notice = self._notice if self._notice_frames > 0 else None
         self.renderer.draw(
-            self.session.snapshot, muted=self.audio.muted
+            self.session.snapshot,
+            muted=self.audio.muted,
+            settings=settings,
+            notice=notice,
         )
         pygame.display.flip()
 
@@ -100,6 +227,8 @@ class GameApp:
             self.pump_events()
             self.advance(elapsed_ms / 1000.0)
             self.draw()
+            if self._notice_frames > 0:
+                self._notice_frames -= 1
             frames += 1
 
 

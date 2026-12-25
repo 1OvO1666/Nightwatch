@@ -136,3 +136,17 @@ def test_m_maps_to_a_single_step_mute_edge() -> None:
 
     following = keyboard.consume_frame(held())
     assert following.mute_pressed is False
+
+
+def test_escape_is_also_a_pause_edge_only_when_the_setting_is_on() -> None:
+    keyboard = KeyboardInput()
+    press(keyboard, pygame.K_ESCAPE)
+    frame = keyboard.consume_frame(held())
+    assert frame.cancel_pressed is True
+    assert frame.pause_pressed is True
+
+    keyboard = KeyboardInput(esc_pauses=False)
+    press(keyboard, pygame.K_ESCAPE)
+    frame = keyboard.consume_frame(held())
+    assert frame.cancel_pressed is True
+    assert frame.pause_pressed is False

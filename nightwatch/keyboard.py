@@ -49,8 +49,9 @@ class KeyboardInput:
     alone and cannot toggle pause twice.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, esc_pauses: bool = True) -> None:
         self._pending = _PendingEdges()
+        self.esc_pauses = esc_pauses
 
     def handle_event(self, event: pygame.event.Event) -> None:
         if event.type == pygame.KEYDOWN:
@@ -125,7 +126,7 @@ class KeyboardInput:
             ),
             confirm_pressed=edges.confirm,
             cancel_pressed=edges.cancel,
-            pause_pressed=edges.pause,
+            pause_pressed=edges.pause or (edges.cancel and self.esc_pauses),
             mute_pressed=edges.mute,
             menu_previous_pressed=edges.menu_previous,
             menu_next_pressed=edges.menu_next,

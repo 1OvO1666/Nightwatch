@@ -491,7 +491,7 @@ def test_engineer_repairs_the_generator_at_45_hp_per_second_in_the_intermission(
     assert session.snapshot.generator.health < 700
 
     before_guard_attempt = session.snapshot.generator.health
-    for _ in range(10):
+    for _ in range(15):
         result = session.step(InputFrame(guard=PlayerInput(interact_held=True)))
         assert not any(isinstance(e, RepairStarted) for e in result.events)
     assert session.snapshot.generator.health == pytest.approx(before_guard_attempt)
