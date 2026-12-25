@@ -30,7 +30,12 @@ from nightwatch.core import (
     Vec2,
     WaveStarted,
 )
-from nightwatch.core.data import GENERATOR_POSITION
+from nightwatch.core.data import (
+    BLOATER_EXPLOSION_RADIUS,
+    GENERATOR_POSITION,
+    GUARD_ATTACK_HALF_ANGLE_DEGREES,
+    GUARD_ATTACK_RANGE,
+)
 
 from helpers import (
     aim_guard,
@@ -430,6 +435,7 @@ def test_clearing_wave_ten_enters_victory_without_an_intermission_and_enter_rest
     position_guard_at_generator(session)
     expected_crawlers = (8, 10, 12, 14, 16, 18, 20, 22, 26, 30)
     expected_chargers = (0, 2, 3, 4, 5, 6, 7, 8, 9, 11)
+    expected_bloaters = (0, 0, 1, 2, 3, 4, 5, 6, 7, 9)
 
     for wave in range(1, 11):
         assert session.snapshot.wave == wave
@@ -445,6 +451,7 @@ def test_clearing_wave_ten_enters_victory_without_an_intermission_and_enter_rest
         expected_scrap = (
             expected_crawlers[wave - 1] * 3
             + expected_chargers[wave - 1] * 8
+            + expected_bloaters[wave - 1] * 6
         )
         assert session.snapshot.scrap - scrap_before == expected_scrap
         if wave < 10:
@@ -467,7 +474,7 @@ def test_clearing_wave_ten_enters_victory_without_an_intermission_and_enter_rest
 
     victory = session.snapshot
     assert victory.wave == 10
-    assert victory.scrap == 968
+    assert victory.scrap == 1190
     assert victory.enemies == ()
     assert victory.spawn_warnings == ()
     assert victory.projectiles == ()
@@ -770,46 +777,90 @@ def play_wave_with_chargers_until(
             )
             continue
 
-        engineer_move = Vec2()
-        engineer_attack = False
-        if snapshot.engineer.attack_cooldown_ticks <= 1:
-            chargers = [
-                enemy
-                for enemy in snapshot.enemies
-                if enemy.kind is EnemyKind.CHARGER
-            ]
-            right_crawlers = [
-                enemy
-                for enemy in snapshot.enemies
-                if enemy.kind is EnemyKind.CRAWLER and enemy.position.x > 660.0
-            ]
-            targets = chargers if chargers else right_crawlers
-            if targets:
-                target = min(
-                    targets,
-                    key=lambda enemy: (
-                        enemy.position - snapshot.engineer.position
-                    ).length(),
-                )
-                offset = target.position - snapshot.engineer.position
-                if offset.length() > 0.0:
-                    engineer_move = offset.normalized()
-                    engineer_attack = True
-        if not engineer_attack:
-            offset = engineer_home - snapshot.engineer.position
-            if offset.length() > 5.0:
-                engineer_move = offset.normalized()
-
+        bloaters = [
+            enemy
+            for enemy in snapshot.enemies
+            if enemy.kind is EnemyKind.BLOATER
+        ]
         chargers = [
             enemy
             for enemy in snapshot.enemies
             if enemy.kind is EnemyKind.CHARGER
         ]
+        engineer_move = Vec2()
+        engineer_attack = False
+        engineer_retreating = False
+        fusing_threats = [
+            bloater
+            for bloater in bloaters
+            if bloater.mode is EnemyMode.FUSING
+            and (bloater.position - snapshot.engineer.position).length()
+            <= BLOATER_EXPLOSION_RADIUS + snapshot.engineer.radius + 16.0
+        ]
+        if fusing_threats:
+            engineer_retreating = True
+            threat = min(
+                fusing_threats,
+                key=lambda enemy: (
+                    enemy.position - snapshot.engineer.position
+                ).length(),
+            )
+            offset = snapshot.engineer.position - threat.position
+            if offset.length() > 0.0:
+                engineer_move = offset.normalized()
+        elif snapshot.engineer.attack_cooldown_ticks <= 1:
+            right_crawlers = [
+                enemy
+                for enemy in snapshot.enemies
+                if enemy.kind is EnemyKind.CRAWLER and enemy.position.x > 660.0
+            ]
+            if bloaters:
+                targets = bloaters
+            elif chargers:
+                targets = chargers
+            else:
+                targets = right_crawlers
+            if targets:
+                target = min(
+                    targets,
+                    key=lambda enemy: (
+                        0 if enemy.mode is EnemyMode.FUSING else 1,
+                        (enemy.position - snapshot.engineer.position).length(),
+                    ),
+                )
+                offset = target.position - snapshot.engineer.position
+                if offset.length() > 0.0:
+                    engineer_move = offset.normalized()
+                    engineer_attack = True
+        if not engineer_attack and not engineer_retreating:
+            offset = engineer_home - snapshot.engineer.position
+            if offset.length() > 5.0:
+                engineer_move = offset.normalized()
+
         charger_alert = bool(chargers) or any(
             warning.kind is EnemyKind.CHARGER
             for warning in snapshot.spawn_warnings
         )
-        guard_home = intercept if charger_alert else center
+        if bloaters:
+            urgent = min(
+                bloaters,
+                key=lambda enemy: (
+                    0 if enemy.mode is EnemyMode.FUSING else 1,
+                    (enemy.position - snapshot.guard.position).length(),
+                ),
+            )
+            guard_home = urgent.position
+        elif charger_alert:
+            guard_home = intercept
+        else:
+            guard_home = center
+        guard_prioritizes = (
+            EnemyKind.BLOATER
+            if bloaters
+            else EnemyKind.CHARGER
+            if charger_alert
+            else EnemyKind.CRAWLER
+        )
         dashing_guard = [
             enemy
             for enemy in chargers
@@ -832,24 +883,36 @@ def play_wave_with_chargers_until(
             )
             guard_shield = True
         else:
-            target = (
-                aim_guard(
-                    snapshot,
-                    (
-                        EnemyKind.CRAWLER
-                        if not charger_alert
-                        else EnemyKind.CHARGER
-                    ),
-                )
-                if snapshot.guard.attack_cooldown_ticks <= 1
-                else None
+            guard_facing = snapshot.guard.facing.normalized()
+            minimum_dot = math.cos(
+                math.radians(GUARD_ATTACK_HALF_ANGLE_DEGREES)
             )
-            if target is not None:
-                guard_move = target
+            aligned_bloater = any(
+                (bloater.position - snapshot.guard.position).length()
+                <= GUARD_ATTACK_RANGE
+                and (
+                    (bloater.position - snapshot.guard.position).length() == 0.0
+                    or guard_facing.dot(
+                        (bloater.position - snapshot.guard.position).normalized()
+                    )
+                    >= minimum_dot - 1e-9
+                )
+                for bloater in bloaters
+            )
+            if aligned_bloater:
+                guard_move = Vec2()
             else:
-                offset = guard_home - snapshot.guard.position
-                if offset.length() > 5.0:
-                    guard_move = offset.normalized()
+                target = (
+                    aim_guard(snapshot, guard_prioritizes)
+                    if snapshot.guard.attack_cooldown_ticks <= 1
+                    else None
+                )
+                if target is not None:
+                    guard_move = target
+                else:
+                    offset = guard_home - snapshot.guard.position
+                    if offset.length() > 5.0:
+                        guard_move = offset.normalized()
 
         session.step(
             InputFrame(

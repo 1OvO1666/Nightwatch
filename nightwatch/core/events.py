@@ -43,6 +43,14 @@ class EnemyDefeated:
 
 
 @dataclass(frozen=True, slots=True)
+class BloaterExploded:
+    """A bloater's fuse ended and its area blast was resolved."""
+
+    enemy_id: int
+    position: Vec2
+
+
+@dataclass(frozen=True, slots=True)
 class PulseFired:
     """The engineer fired one pulse projectile."""
 
@@ -114,7 +122,7 @@ class PlayerRevived:
 
 @dataclass(frozen=True, slots=True)
 class ShieldBlocked:
-    """The guard's raised shield blocked a charger impact."""
+    """The guard's raised shield blocked a charger impact or bloater blast."""
 
     role: Role
 
@@ -199,6 +207,7 @@ GameEvent = (
     | ReturnedToTitle
     | GuardSlashed
     | EnemyDefeated
+    | BloaterExploded
     | PulseFired
     | PulseHit
     | IntermissionStarted

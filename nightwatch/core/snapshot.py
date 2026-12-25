@@ -70,10 +70,17 @@ class PlayerSnapshot:
 
 class EnemyMode(Enum):
     APPROACH = "approach"
+    FUSING = "fusing"
     CHARGING = "charging"
     DASHING = "dashing"
     RESTING = "resting"
     STUNNED = "stunned"
+
+
+class EnemyTargetKind(Enum):
+    GENERATOR = "generator"
+    GUARD = "guard"
+    ENGINEER = "engineer"
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +116,22 @@ class EnemySnapshot:
     dash_direction: Vec2 = Vec2()
     dash_remaining_distance: float = 0.0
     recovery_ticks_remaining: int = 0
+    target_kind: EnemyTargetKind | None = None
+    fuse_ticks_remaining: int = 0
+
+    @property
+    def target(self) -> EnemyTargetKind | None:
+        """The locked target, or ``None`` before a target has been chosen."""
+        return self.target_kind
+
+    @property
+    def target_role(self) -> Role | None:
+        """The player role of the locked target, or ``None`` for a generator."""
+        if self.target_kind is EnemyTargetKind.GUARD:
+            return Role.GUARD
+        if self.target_kind is EnemyTargetKind.ENGINEER:
+            return Role.ENGINEER
+        return None
 
 
 @dataclass(frozen=True, slots=True)

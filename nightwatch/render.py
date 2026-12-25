@@ -30,8 +30,11 @@ from .core import (
     Vec2,
 )
 from .core.data import (
+    BLOATER_EXPLOSION_RADIUS,
+    BLOATER_FUSE_TICKS,
     CHARGER_CHARGE_TICKS,
     DOWNED_DURATION_TICKS,
+    FIXED_FPS,
     GUARD_SHIELD_COOLDOWN_TICKS,
     GUARD_SHIELD_DURATION_TICKS,
     REVIVE_TICKS,
@@ -121,6 +124,13 @@ CHARGER_INNER = (63, 32, 108)
 CHARGER_BAR_FILL = (190, 120, 255)
 CHARGER_TELEGRAPH = (255, 214, 110)
 CHARGER_DASH = (255, 160, 255)
+BLOATER_BODY = (122, 156, 52)
+BLOATER_OUTLINE = (214, 243, 122)
+BLOATER_INNER = (66, 84, 28)
+BLOATER_BAR_FILL = (176, 224, 92)
+BLOATER_FUSE = (255, 186, 80)
+BLOATER_FUSE_BAR_FILL = (255, 220, 120)
+BLOATER_BLAST = (255, 96, 74)
 SHIELD_ARC = (140, 220, 255)
 SHIELD_BAR_FILL = (110, 200, 255)
 DOWNED_BODY = (92, 102, 122)
@@ -777,6 +787,8 @@ class Renderer:
             self._draw_crawler(enemy)
         elif enemy.kind is EnemyKind.CHARGER:
             self._draw_charger(enemy)
+        elif enemy.kind is EnemyKind.BLOATER:
+            self._draw_bloater(enemy)
 
     def _draw_crawler(self, enemy: EnemySnapshot) -> None:
         cx = round(enemy.position.x)
@@ -925,17 +937,121 @@ class Renderer:
                 bold=True,
             )
 
+    def _draw_bloater(self, enemy: EnemySnapshot) -> None:
+        cx = round(enemy.position.x)
+        cy = round(enemy.position.y)
+        r = round(enemy.radius)
+        fusing = enemy.mode is EnemyMode.FUSING
+
+        if fusing:
+            self._draw_bloater_blast_warning(enemy)
+
+        shadow = pygame.Rect(cx - r - 2, cy + round(r * 0.5), 2 * r + 4, round(r * 0.65))
+        pygame.draw.ellipse(self.surface, (5, 10, 21), shadow)
+
+        body = [
+            (
+                cx + math.cos(index * math.tau / 8 + math.pi / 8) * r,
+                cy + math.sin(index * math.tau / 8 + math.pi / 8) * r,
+            )
+            for index in range(8)
+        ]
+        pygame.draw.polygon(self.surface, BLOATER_BODY, body)
+        pygame.draw.polygon(self.surface, BLOATER_OUTLINE, body, width=2)
+        pygame.draw.circle(
+            self.surface, BLOATER_INNER, (cx, cy), max(3, round(r * 0.50))
+        )
+        for angle, scale in ((20, 0.55), (140, 0.70), (260, 0.60)):
+            radians = math.radians(angle)
+            pygame.draw.circle(
+                self.surface,
+                BLOATER_OUTLINE,
+                (
+                    round(cx + math.cos(radians) * r * scale),
+                    round(cy + math.sin(radians) * r * scale),
+                ),
+                max(2, round(r * 0.14)),
+            )
+
+        health_y = cy - r - 13
+        if enemy.health < enemy.max_health:
+            _health_bar(
+                self.surface,
+                cx - r - 6,
+                health_y,
+                2 * r + 12,
+                4,
+                enemy.health,
+                enemy.max_health,
+                BLOATER_BAR_FILL,
+            )
+        if fusing:
+            _health_bar(
+                self.surface,
+                cx - r - 10,
+                health_y - 10,
+                2 * r + 20,
+                5,
+                enemy.fuse_ticks_remaining,
+                BLOATER_FUSE_TICKS,
+                BLOATER_FUSE_BAR_FILL,
+            )
+            self._text(
+                f"引信 {enemy.fuse_ticks_remaining / FIXED_FPS:.1f} 秒",
+                15,
+                BLOATER_FUSE,
+                (cx, health_y - 20),
+                anchor="midbottom",
+                bold=True,
+            )
+        self._text(
+            "爆破者",
+            14,
+            BLOATER_OUTLINE,
+            (cx, cy + r + 9),
+            anchor="midtop",
+            bold=True,
+        )
+
+    def _draw_bloater_blast_warning(self, enemy: EnemySnapshot) -> None:
+        cx = round(enemy.position.x)
+        cy = round(enemy.position.y)
+        radius = round(BLOATER_EXPLOSION_RADIUS)
+        overlay = pygame.Surface((2 * radius + 4, 2 * radius + 4), pygame.SRCALPHA)
+        pygame.draw.circle(
+            overlay,
+            (*BLOATER_BLAST, 28),
+            (radius + 2, radius + 2),
+            radius,
+        )
+        self.surface.blit(overlay, (cx - radius - 2, cy - radius - 2))
+        pygame.draw.circle(
+            self.surface, BLOATER_BLAST, (cx, cy), radius, width=3
+        )
+        pulse = 8 + round(6 * ((enemy.fuse_ticks_remaining % 30) / 30))
+        pygame.draw.circle(
+            self.surface,
+            BLOATER_FUSE,
+            (cx, cy),
+            radius - pulse,
+            width=1,
+        )
+
     def _draw_spawn_warning(self, warning: SpawnWarning) -> None:
         x = min(max(warning.position.x, 24.0), FIELD_WIDTH - 24.0)
         y = min(max(warning.position.y, 84.0), FIELD_HEIGHT - 28.0)
         pulse = warning.remaining_ticks % 30
         radius = 12 + round(6 * pulse / 30)
         centre = (round(x), round(y))
-        colour = (
-            CHARGER_OUTLINE
-            if warning.kind is EnemyKind.CHARGER
-            else WARNING_COLOUR
-        )
+        if warning.kind is EnemyKind.CHARGER:
+            colour = CHARGER_OUTLINE
+            label = "冲锋"
+        elif warning.kind is EnemyKind.BLOATER:
+            colour = BLOATER_OUTLINE
+            label = "爆破"
+        else:
+            colour = WARNING_COLOUR
+            label = "来袭"
         pygame.draw.circle(self.surface, colour, centre, radius, width=2)
         pygame.draw.circle(self.surface, colour, centre, 3)
         pygame.draw.line(
@@ -953,13 +1069,7 @@ class Renderer:
             width=1,
         )
         self._text("!", 20, colour, (x, y), bold=True)
-        self._text(
-            "冲锋" if warning.kind is EnemyKind.CHARGER else "来袭",
-            14,
-            colour,
-            (x, y + 24),
-            bold=True,
-        )
+        self._text(label, 14, colour, (x, y + 24), bold=True)
 
     def _draw_projectile(self, projectile: ProjectileSnapshot) -> None:
         cx = round(projectile.position.x)

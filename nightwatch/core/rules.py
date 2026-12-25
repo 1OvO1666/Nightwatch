@@ -5,6 +5,14 @@ import math
 from typing import NamedTuple
 
 from .data import (
+    BLOATER_EXPLOSION_FACILITY_DAMAGE,
+    BLOATER_EXPLOSION_PLAYER_DAMAGE,
+    BLOATER_EXPLOSION_RADIUS,
+    BLOATER_FUSE_TICKS,
+    BLOATER_MAX_HEALTH,
+    BLOATER_RADIUS,
+    BLOATER_SPEED,
+    BLOATER_STOP_DISTANCE,
     CHARGER_CHARGE_TICKS,
     CHARGER_DASH_DAMAGE,
     CHARGER_DASH_RANGE,
@@ -63,12 +71,14 @@ from .data import (
     TURRET_RADIUS,
     TURRET_REPAIR_RANGE,
     WAVE_COUNT,
+    bloater_spawn_point,
     charger_spawn_point,
     crawler_spawn_point,
     scrap_reward,
     wave_spawn_plan,
 )
 from .events import (
+    BloaterExploded,
     EnemyDefeated,
     GameEvent,
     GameLost,
@@ -99,6 +109,7 @@ from .snapshot import (
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
+    EnemyTargetKind,
     GameSnapshot,
     GeneratorSnapshot,
     Phase,
@@ -314,6 +325,8 @@ def _begin_wave(snapshot: GameSnapshot, wave: int) -> GameSnapshot:
 def _spawn_point(kind: EnemyKind, wave: int, spawn_index: int) -> Vec2:
     if kind is EnemyKind.CHARGER:
         return charger_spawn_point(wave, spawn_index)
+    if kind is EnemyKind.BLOATER:
+        return bloater_spawn_point(wave, spawn_index)
     return crawler_spawn_point(wave, spawn_index)
 
 
@@ -326,6 +339,15 @@ def _enemy_from_warning(warning: SpawnWarning, enemy_id: int) -> EnemySnapshot:
             radius=CHARGER_RADIUS,
             health=CHARGER_MAX_HEALTH,
             max_health=CHARGER_MAX_HEALTH,
+        )
+    if warning.kind is EnemyKind.BLOATER:
+        return EnemySnapshot(
+            enemy_id=enemy_id,
+            kind=EnemyKind.BLOATER,
+            position=warning.position,
+            radius=BLOATER_RADIUS,
+            health=BLOATER_MAX_HEALTH,
+            max_health=BLOATER_MAX_HEALTH,
         )
     return EnemySnapshot(
         enemy_id=enemy_id,
@@ -635,6 +657,16 @@ def _damage_turret(
         events.append(TurretDestroyed(turret.turret_id, turret.position))
         return replace(turret, health=0.0, wreck=True)
     return replace(turret, health=health)
+
+
+def _damage_generator(
+    generator: GeneratorSnapshot,
+    damage: int,
+    events: list[GameEvent],
+) -> GeneratorSnapshot:
+    health = max(0.0, generator.health - damage)
+    events.append(GeneratorDamaged(damage, health))
+    return replace(generator, health=health)
 
 
 def _advance_intermission(
@@ -1044,9 +1076,14 @@ def _advance_enemies(
             enemy, guard, engineer, generator, turrets = _advance_charger(
                 enemy, guard, engineer, generator, turrets, events, hit_roles
             )
+        elif enemy.kind is EnemyKind.BLOATER:
+            enemy, guard, engineer, generator, turrets = _advance_bloater(
+                enemy, guard, engineer, generator, turrets, events, hit_roles
+            )
         else:
             enemy, generator = _advance_crawler(enemy, generator, events)
-        enemies.append(enemy)
+        if enemy is not None:
+            enemies.append(enemy)
 
     return replace(
         snapshot,
@@ -1076,18 +1113,210 @@ def _advance_crawler(
         distance = (generator.position - position).length()
 
     if distance <= stop_distance + 1e-9 and cooldown == 0:
-        health = max(0.0, generator.health - CRAWLER_ATTACK_DAMAGE)
-        generator = replace(
-            generator,
-            health=health,
+        generator = _damage_generator(
+            generator, CRAWLER_ATTACK_DAMAGE, events
         )
-        events.append(GeneratorDamaged(CRAWLER_ATTACK_DAMAGE, health))
         cooldown = CRAWLER_ATTACK_INTERVAL_TICKS
 
     return (
         replace(enemy, position=position, attack_cooldown_ticks=cooldown),
         generator,
     )
+
+
+def _bloater_target(
+    position: Vec2,
+    guard: PlayerSnapshot,
+    engineer: PlayerSnapshot,
+    generator: GeneratorSnapshot,
+) -> EnemyTargetKind:
+    """Pick the nearest standing player or the generator for a fresh lock."""
+    candidates: list[tuple[float, int, EnemyTargetKind]] = []
+    if not guard.downed:
+        candidates.append(
+            (
+                (position - guard.position).length(),
+                0,
+                EnemyTargetKind.GUARD,
+            )
+        )
+    if not engineer.downed:
+        candidates.append(
+            (
+                (position - engineer.position).length(),
+                1,
+                EnemyTargetKind.ENGINEER,
+            )
+        )
+    candidates.append(
+        (
+            (position - generator.position).length(),
+            2,
+            EnemyTargetKind.GENERATOR,
+        )
+    )
+    return min(candidates, key=lambda candidate: (candidate[0], candidate[1]))[2]
+
+
+def _bloater_target_position(
+    target: EnemyTargetKind,
+    guard: PlayerSnapshot,
+    engineer: PlayerSnapshot,
+    generator: GeneratorSnapshot,
+) -> Vec2:
+    if target is EnemyTargetKind.GUARD:
+        return guard.position
+    if target is EnemyTargetKind.ENGINEER:
+        return engineer.position
+    if target is EnemyTargetKind.GENERATOR:
+        return generator.position
+    raise ValueError(f"unknown bloater target: {target!r}")
+
+
+def _bloater_target_down(
+    target: EnemyTargetKind,
+    guard: PlayerSnapshot,
+    engineer: PlayerSnapshot,
+) -> bool:
+    if target is EnemyTargetKind.GUARD:
+        return guard.downed
+    if target is EnemyTargetKind.ENGINEER:
+        return engineer.downed
+    return False
+
+
+def _advance_bloater(
+    enemy: EnemySnapshot,
+    guard: PlayerSnapshot,
+    engineer: PlayerSnapshot,
+    generator: GeneratorSnapshot,
+    turrets: list[TurretSnapshot],
+    events: list[GameEvent],
+    hit_roles: set[Role],
+) -> tuple[
+    EnemySnapshot | None,
+    PlayerSnapshot,
+    PlayerSnapshot,
+    GeneratorSnapshot,
+    list[TurretSnapshot],
+]:
+    if enemy.mode is EnemyMode.FUSING:
+        remaining = enemy.fuse_ticks_remaining - 1
+        if remaining > 0:
+            return (
+                replace(enemy, fuse_ticks_remaining=remaining),
+                guard,
+                engineer,
+                generator,
+                turrets,
+            )
+        return _explode_bloater(
+            enemy, guard, engineer, generator, turrets, events, hit_roles
+        )
+
+    target = enemy.target_kind
+    if target is None or _bloater_target_down(target, guard, engineer):
+        target = _bloater_target(enemy.position, guard, engineer, generator)
+        enemy = replace(enemy, target_kind=target)
+
+    target_position = _bloater_target_position(
+        target, guard, engineer, generator
+    )
+    offset = target_position - enemy.position
+    distance = offset.length()
+    if distance <= BLOATER_STOP_DISTANCE + 1e-9:
+        return (
+            replace(
+                enemy,
+                mode=EnemyMode.FUSING,
+                fuse_ticks_remaining=BLOATER_FUSE_TICKS,
+            ),
+            guard,
+            engineer,
+            generator,
+            turrets,
+        )
+
+    step = BLOATER_SPEED * FIXED_DT
+    if distance - step <= BLOATER_STOP_DISTANCE + 1e-9:
+        position = enemy.position + offset.normalized() * (
+            distance - BLOATER_STOP_DISTANCE
+        )
+        return (
+            replace(
+                enemy,
+                position=position,
+                mode=EnemyMode.FUSING,
+                fuse_ticks_remaining=BLOATER_FUSE_TICKS,
+            ),
+            guard,
+            engineer,
+            generator,
+            turrets,
+        )
+
+    position = enemy.position + offset.normalized() * step
+    return (
+        replace(enemy, position=position),
+        guard,
+        engineer,
+        generator,
+        turrets,
+    )
+
+
+def _explode_bloater(
+    enemy: EnemySnapshot,
+    guard: PlayerSnapshot,
+    engineer: PlayerSnapshot,
+    generator: GeneratorSnapshot,
+    turrets: list[TurretSnapshot],
+    events: list[GameEvent],
+    hit_roles: set[Role],
+) -> tuple[
+    None,
+    PlayerSnapshot,
+    PlayerSnapshot,
+    GeneratorSnapshot,
+    list[TurretSnapshot],
+]:
+    events.append(BloaterExploded(enemy.enemy_id, enemy.position))
+
+    def within(position: Vec2) -> bool:
+        return (
+            (position - enemy.position).length()
+            <= BLOATER_EXPLOSION_RADIUS + 1e-9
+        )
+
+    if not guard.downed and within(guard.position):
+        if _shield_blocks(guard, guard.position - enemy.position):
+            events.append(ShieldBlocked(Role.GUARD))
+        else:
+            guard, _ = _damage_player(
+                guard, BLOATER_EXPLOSION_PLAYER_DAMAGE, events
+            )
+            hit_roles.add(Role.GUARD)
+
+    if not engineer.downed and within(engineer.position):
+        engineer, _ = _damage_player(
+            engineer, BLOATER_EXPLOSION_PLAYER_DAMAGE, events
+        )
+        hit_roles.add(Role.ENGINEER)
+
+    if within(generator.position):
+        generator = _damage_generator(
+            generator,
+            BLOATER_EXPLOSION_FACILITY_DAMAGE,
+            events,
+        )
+
+    for index, turret in enumerate(turrets):
+        if within(turret.position):
+            turrets[index] = _damage_turret(
+                turret, BLOATER_EXPLOSION_FACILITY_DAMAGE, events
+            )
+
+    return None, guard, engineer, generator, turrets
 
 
 def _nearest_charger_target(
@@ -1113,8 +1342,8 @@ def _nearest_charger_target(
     return min(candidates, key=lambda candidate: (candidate[0], candidate[1]))[2]
 
 
-def _shield_blocks(guard: PlayerSnapshot, dash_direction: Vec2) -> bool:
-    return guard.shield_active and guard.facing.dot(dash_direction) <= 1e-9
+def _shield_blocks(guard: PlayerSnapshot, incoming_direction: Vec2) -> bool:
+    return guard.shield_active and guard.facing.dot(incoming_direction) <= 1e-9
 
 
 def _damage_player(
@@ -1331,12 +1560,9 @@ def _advance_charger_dash(
                 turrets[hit_turret_index], CHARGER_DASH_DAMAGE, events
             )
         elif hit_generator:
-            health = max(0.0, generator.health - CHARGER_DASH_DAMAGE)
-            generator = replace(
-                generator,
-                health=health,
+            generator = _damage_generator(
+                generator, CHARGER_DASH_DAMAGE, events
             )
-            events.append(GeneratorDamaged(CHARGER_DASH_DAMAGE, health))
         elif hit_role is Role.GUARD:
             if _shield_blocks(guard, enemy.dash_direction):
                 events.append(ShieldBlocked(Role.GUARD))

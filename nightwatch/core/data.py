@@ -26,12 +26,14 @@ GENERATOR_MAX_HEALTH = 1000
 
 WAVE_CRAWLER_COUNTS = (8, 10, 12, 14, 16, 18, 20, 22, 26, 30)
 WAVE_CHARGER_COUNTS = (0, 2, 3, 4, 5, 6, 7, 8, 9, 11)
+WAVE_BLOATER_COUNTS = (0, 0, 1, 2, 3, 4, 5, 6, 7, 9)
 WAVE_COUNT = len(WAVE_CRAWLER_COUNTS)
 
 
 class EnemyKind(Enum):
     CRAWLER = "crawler"
     CHARGER = "charger"
+    BLOATER = "bloater"
 
 CRAWLER_SPAWN_INTERVAL_TICKS = 150
 CRAWLER_WARNING_TICKS = 60
@@ -51,6 +53,16 @@ CHARGER_DASH_DAMAGE = 55
 CHARGER_REST_TICKS = 60
 CHARGER_STUN_TICKS = 60
 
+BLOATER_RADIUS = 20.0
+BLOATER_MAX_HEALTH = 64
+BLOATER_SPEED = 65.0
+BLOATER_STOP_DISTANCE = 90.0
+# 1.2 s rounded to whole 60 Hz ticks.
+BLOATER_FUSE_TICKS = 72
+BLOATER_EXPLOSION_RADIUS = 110.0
+BLOATER_EXPLOSION_PLAYER_DAMAGE = 50
+BLOATER_EXPLOSION_FACILITY_DAMAGE = 55
+
 # 0.46 s and 0.36 s rounded up to whole 60 Hz ticks.
 GUARD_ATTACK_COOLDOWN_TICKS = 28
 GUARD_ATTACK_DAMAGE = 34
@@ -64,6 +76,7 @@ ENGINEER_PROJECTILE_RANGE = 520.0
 
 SCRAP_PER_CRAWLER = 3
 SCRAP_PER_CHARGER = 8
+SCRAP_PER_BLOATER = 6
 
 GUARD_SHIELD_SPEED_MULTIPLIER = 0.55
 GUARD_SHIELD_DURATION_TICKS = 120
@@ -93,6 +106,8 @@ _SPAWN_MARGIN = 28.0
 _WAVE_SPAWN_STRIDE = 3
 _CHARGER_WAVE_SPAWN_STRIDE = 3
 _CHARGER_SPAWN_STRIDE = 5
+_BLOATER_WAVE_SPAWN_STRIDE = 2
+_BLOATER_SPAWN_STRIDE = 3
 CRAWLER_SPAWN_POINTS = (
     Vec2(640.0, -_SPAWN_MARGIN),
     Vec2(-_SPAWN_MARGIN, 360.0),
@@ -115,6 +130,12 @@ CHARGER_SPAWN_POINTS = (
     Vec2(-_SPAWN_MARGIN, 180.0),
     Vec2(-_SPAWN_MARGIN, 360.0),
 )
+BLOATER_SPAWN_POINTS = (
+    Vec2(320.0, -_SPAWN_MARGIN),
+    Vec2(FIELD_WIDTH + _SPAWN_MARGIN, 360.0),
+    Vec2(960.0, FIELD_HEIGHT + _SPAWN_MARGIN),
+    Vec2(-_SPAWN_MARGIN, 360.0),
+)
 
 
 def crawler_spawn_point(wave: int, spawn_index: int) -> Vec2:
@@ -134,16 +155,28 @@ def charger_spawn_point(wave: int, spawn_index: int) -> Vec2:
     return CHARGER_SPAWN_POINTS[point_index]
 
 
+def bloater_spawn_point(wave: int, spawn_index: int) -> Vec2:
+    """Return the fixed spawn point for one bloater in a wave."""
+    point_index = (
+        (wave - 1) * _BLOATER_WAVE_SPAWN_STRIDE
+        + spawn_index * _BLOATER_SPAWN_STRIDE
+    ) % len(BLOATER_SPAWN_POINTS)
+    return BLOATER_SPAWN_POINTS[point_index]
+
+
 def wave_spawn_plan(wave: int) -> tuple[EnemyKind, ...]:
     """Return the fixed spawn order for one wave."""
     crawlers = WAVE_CRAWLER_COUNTS[wave - 1]
     chargers = WAVE_CHARGER_COUNTS[wave - 1]
+    bloaters = WAVE_BLOATER_COUNTS[wave - 1]
     plan: list[EnemyKind] = []
-    for index in range(max(crawlers, chargers)):
+    for index in range(max(crawlers, chargers, bloaters)):
         if index < crawlers:
             plan.append(EnemyKind.CRAWLER)
         if index < chargers:
             plan.append(EnemyKind.CHARGER)
+        if index < bloaters:
+            plan.append(EnemyKind.BLOATER)
     return tuple(plan)
 
 
@@ -152,4 +185,6 @@ def scrap_reward(kind: EnemyKind) -> int:
         return SCRAP_PER_CRAWLER
     if kind is EnemyKind.CHARGER:
         return SCRAP_PER_CHARGER
+    if kind is EnemyKind.BLOATER:
+        return SCRAP_PER_BLOATER
     raise ValueError(f"unknown enemy kind: {kind!r}")

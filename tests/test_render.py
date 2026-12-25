@@ -6,6 +6,7 @@ from nightwatch.core import (
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
+    EnemyTargetKind,
     GameSession,
     InputFrame,
     Phase,
@@ -334,3 +335,41 @@ def test_renderer_draws_turrets_wrecks_repair_channels_and_placement_feedback() 
     renderer.draw(replace(base, placement_feedback=illegal))
     illegal_frame = frame_bytes(surface)
     assert illegal_frame != at_cap_frame
+
+
+def test_renderer_distinguishes_bloaters_fuse_countdowns_and_blast_warnings() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(session.snapshot, spawn_warnings=())
+
+    renderer.draw(base)
+    base_frame = frame_bytes(surface)
+
+    bloater = EnemySnapshot(
+        enemy_id=1,
+        kind=EnemyKind.BLOATER,
+        position=Vec2(500.0, 360.0),
+        radius=20.0,
+        health=64,
+        max_health=64,
+    )
+    renderer.draw(replace(base, enemies=(bloater,)))
+    bloater_frame = frame_bytes(surface)
+    assert bloater_frame != base_frame
+
+    fusing = replace(
+        bloater,
+        mode=EnemyMode.FUSING,
+        fuse_ticks_remaining=72,
+        target_kind=EnemyTargetKind.GENERATOR,
+    )
+    renderer.draw(replace(base, enemies=(fusing,)))
+    fuse_frame = frame_bytes(surface)
+    assert fuse_frame != bloater_frame
+
+    renderer.draw(
+        replace(base, enemies=(replace(fusing, fuse_ticks_remaining=24),))
+    )
+    assert frame_bytes(surface) != fuse_frame
