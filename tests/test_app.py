@@ -223,3 +223,32 @@ def test_m_uses_the_phase_left_by_earlier_edges_in_the_same_frame() -> None:
         assert app.audio.muted is True
     finally:
         pygame.quit()
+
+
+def test_app_switches_text_input_off_at_startup_and_when_focus_returns(
+    monkeypatch,
+) -> None:
+    # A Windows IME in composition mode turns unmodified letter keys into
+    # TEXTEDITING events; SDL text input must stay off for the game's keys
+    # (WASD, P, Esc, ...) to keep arriving as KEYDOWN events.
+    calls: list[str] = []
+    stop_text_input = pygame.key.stop_text_input
+
+    def recording_stop_text_input() -> None:
+        calls.append("stop")
+        stop_text_input()
+
+    monkeypatch.setattr(pygame.key, "stop_text_input", recording_stop_text_input)
+
+    app = GameApp()
+    try:
+        assert calls == ["stop"], "startup must disable IME text input"
+
+        pygame.event.clear()
+        calls.clear()
+        pygame.event.post(pygame.event.Event(pygame.WINDOWFOCUSGAINED))
+        app.pump_events()
+
+        assert calls == ["stop"], "focus gained must disable IME text input again"
+    finally:
+        pygame.quit()

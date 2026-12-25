@@ -18,6 +18,19 @@ MAX_FRAME_SECONDS = 0.25
 _STEP_EPSILON = 1e-12
 
 
+def _quiet_ime() -> None:
+    """Detach the window from the OS input method (IME).
+
+    Pygame enables SDL text input by default. On Windows, a Chinese IME in
+    composition mode then turns gameplay keys such as WASD, P and Esc into
+    text-editing events instead of ``KEYDOWN``, so the game never sees them.
+    Nightwatch accepts no typed text; switching text input off keeps the
+    physical keys as keys. SDL only detaches the IME from the focused window,
+    so this is also applied whenever the window regains focus.
+    """
+    pygame.key.stop_text_input()
+
+
 class GameApp:
     """Window, clock and input loop around the pure-Python rules core."""
 
@@ -26,6 +39,7 @@ class GameApp:
         pygame.font.init()
         self.screen = pygame.display.set_mode(WINDOW_SIZE)
         pygame.display.set_caption(GAME_TITLE)
+        _quiet_ime()
         self.clock = pygame.time.Clock()
         self.session = GameSession()
         self.keyboard = KeyboardInput()
@@ -39,8 +53,10 @@ class GameApp:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self._running = False
-            else:
-                self.keyboard.handle_event(event)
+                continue
+            if event.type == pygame.WINDOWFOCUSGAINED:
+                _quiet_ime()
+            self.keyboard.handle_event(event)
 
     def advance(self, elapsed_seconds: float) -> None:
         """Advance the session by whole fixed steps owed for this frame.
