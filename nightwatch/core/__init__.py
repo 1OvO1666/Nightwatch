@@ -1,5 +1,7 @@
 from .events import (
     BloaterExploded,
+    BossAppeared,
+    BossSlam,
     CatalogueClosed,
     CatalogueOpened,
     EnemyDefeated,
@@ -79,6 +81,8 @@ __all__ = [
     "FIXED_DT",
     "FIXED_FPS",
     "BloaterExploded",
+    "BossAppeared",
+    "BossSlam",
     "CatalogueClosed",
     "CatalogueFailure",
     "CatalogueFeedback",

@@ -1,8 +1,19 @@
+from dataclasses import replace
 import json
 
 import pytest
 
-from nightwatch.core import GameSession, InputFrame, Phase, PlayerInput
+from nightwatch.core import (
+    EffectKind,
+    EffectSnapshot,
+    EnemyKind,
+    EnemySnapshot,
+    GameSession,
+    InputFrame,
+    Phase,
+    PlayerInput,
+    Vec2,
+)
 from nightwatch.savegame import (
     SAVE_VERSION,
     decode_snapshot,
@@ -62,3 +73,38 @@ def test_decode_rejects_unknown_versions_and_garbage(tmp_path) -> None:
 
     with pytest.raises(FileNotFoundError):
         load_snapshot(tmp_path / "missing.json")
+
+
+def test_boss_and_effect_state_round_trips_through_the_save_file(tmp_path) -> None:
+    snapshot = build_active_snapshot()
+    boss = EnemySnapshot(
+        enemy_id=77,
+        kind=EnemyKind.BOSS,
+        position=Vec2(640.0, 430.0),
+        radius=30.0,
+        health=300,
+        max_health=400,
+        boss_wave=4,
+        target_kind=None,
+    )
+    effect = EffectSnapshot(
+        kind=EffectKind.ULTIMATE_GUARD,
+        position=Vec2(640.0, 360.0),
+        radius=170.0,
+        remaining_ticks=11,
+        max_ticks=22,
+    )
+    snapshot = replace(
+        snapshot,
+        boss=boss,
+        boss_pending=False,
+        effects=(effect,),
+    )
+
+    path = save_snapshot(snapshot, tmp_path / "boss-save.json")
+    restored = load_snapshot(path)
+
+    assert restored == snapshot
+    assert restored.boss is not None
+    assert restored.boss.boss_wave == 4
+    assert restored.effects == (effect,)

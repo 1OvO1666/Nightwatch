@@ -55,11 +55,14 @@ def aim_guard(
     best_direction: Vec2 | None = None
     best_score = -1
     best_distance = math.inf
+    targets = list(snapshot.enemies)
+    if snapshot.boss is not None:
+        targets.append(snapshot.boss)
     for direction in directions:
         normalized = direction.normalized()
         score = 0
         nearest = math.inf
-        for enemy in snapshot.enemies:
+        for enemy in targets:
             if only_kind is not None and enemy.kind is not only_kind:
                 continue
             offset = enemy.position - snapshot.guard.position
@@ -84,9 +87,16 @@ def aim_guard(
 
 def guard_fight_input(snapshot) -> PlayerInput:
     """Slash the best nearby cluster, otherwise return to the generator."""
+    boss = snapshot.boss
+    if boss is not None:
+        offset = boss.position - snapshot.guard.position
+        move = offset.normalized() if offset.length() > 60.0 else Vec2()
+        return PlayerInput(move=move, attack_held=True)
     move = Vec2()
     attack = False
-    if snapshot.guard.attack_cooldown_ticks <= 1 and snapshot.enemies:
+    if snapshot.guard.attack_cooldown_ticks <= 1 and (
+        snapshot.enemies or snapshot.boss is not None
+    ):
         target = aim_guard(snapshot)
         if target is not None:
             move = target
@@ -132,12 +142,10 @@ def down_guard_near_engineer(session: GameSession) -> None:
     fight_at_generator_until(
         session, lambda snapshot: snapshot.phase is Phase.INTERMISSION
     )
-    for _ in range(97):
-        session.step(InputFrame(guard=PlayerInput(move=Vec2(-1.0, 0.0))))
-    for _ in range(104):
-        session.step(InputFrame(engineer=PlayerInput(move=Vec2(-1.0, 0.0))))
-    for _ in range(28):
-        session.step(InputFrame(engineer=PlayerInput(move=Vec2(0.0, -1.0))))
+    # Park the pair near the chargers' left spawn so wave-two chargers rush
+    # the guard while the engineer holds E beside them.
+    move_guard_to(session, Vec2(200.0, 360.0))
+    move_engineer_to(session, Vec2(240.0, 360.0))
     assert (
         session.snapshot.guard.position - session.snapshot.engineer.position
     ).length() <= 70.0
@@ -206,6 +214,7 @@ def play_wave_with_chargers_until(
             for enemy in snapshot.enemies
             if enemy.kind is EnemyKind.CHARGER
         ]
+        boss = snapshot.boss
         engineer_move = Vec2()
         engineer_attack = False
         engineer_retreating = False
@@ -237,6 +246,8 @@ def play_wave_with_chargers_until(
                 targets = bloaters
             elif chargers:
                 targets = chargers
+            elif boss is not None:
+                targets = [boss]
             else:
                 targets = right_crawlers
             if targets:

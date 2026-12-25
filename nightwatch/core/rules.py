@@ -13,6 +13,7 @@ from .data import (
     BLOATER_RADIUS,
     BLOATER_SPEED,
     BLOATER_STOP_DISTANCE,
+    BOSS_ATTACK_REACH,
     CATALOGUE_FEEDBACK_TICKS,
     CATALOGUE_HOLD_TICKS,
     CHARGER_CHARGE_TICKS,
@@ -87,6 +88,12 @@ from .data import (
     UpgradeOwner,
     WAVE_COUNT,
     WEAPONS_BY_KIND,
+    boss_attack_interval_ticks,
+    boss_damage,
+    boss_max_health,
+    boss_radius,
+    boss_spawn_point,
+    boss_speed,
     bloater_spawn_point,
     charger_spawn_point,
     crawler_spawn_point,
@@ -102,10 +109,15 @@ from .data import (
     repair_hp_per_tick,
     scrap_reward,
     turret_cap,
+    turret_attack_damage,
+    turret_attack_interval_ticks,
+    turret_range,
     wave_spawn_plan,
 )
 from .events import (
     BloaterExploded,
+    BossAppeared,
+    BossSlam,
     CatalogueClosed,
     CatalogueOpened,
     EnemyDefeated,
@@ -400,8 +412,10 @@ def _advance_world_tick(
     snapshot = _advance_turrets(snapshot, events)
     hit_roles: set[Role] = set()
     snapshot = _advance_enemies(snapshot, events, hit_roles)
+    snapshot = _maybe_spawn_boss(snapshot, events)
     snapshot = _advance_revive(snapshot, anchored_roles, hit_roles, events)
     snapshot = _advance_repair(snapshot, repair_target, events)
+    snapshot = _append_event_effects(snapshot, events)
     snapshot, outcome_events = _resolve_outcome(snapshot)
     events.extend(outcome_events)
     return snapshot
@@ -421,6 +435,8 @@ def _begin_wave(snapshot: GameSnapshot, wave: int) -> GameSnapshot:
         phase=Phase.PLAYING,
         wave=wave,
         enemies=(),
+        boss=None,
+        boss_pending=True,
         projectiles=(),
         spawn_warnings=(warning,),
         spawn_queue=plan[1:],
@@ -575,7 +591,14 @@ def _damage_enemies_in_radius(
                 enemies.append(damaged)
         else:
             enemies.append(enemy)
-    return replace(snapshot, enemies=tuple(enemies), scrap=scrap)
+    boss = snapshot.boss
+    if boss is not None and (boss.position - center).length() <= radius:
+        damaged, reward = _hit_enemy(boss, damage, events)
+        scrap += reward
+        boss = damaged
+    return replace(
+        snapshot, enemies=tuple(enemies), boss=boss, scrap=scrap
+    )
 
 
 def _advance_ultimates(
@@ -639,6 +662,146 @@ def _advance_ultimates(
         )
         events.append(EngineerUltimateUsed(center))
     return snapshot
+
+
+def _maybe_spawn_boss(
+    snapshot: GameSnapshot, events: list[GameEvent]
+) -> GameSnapshot:
+    if not snapshot.boss_pending or snapshot.boss is not None:
+        return snapshot
+    if snapshot.pending_spawns or snapshot.spawn_warnings or snapshot.enemies:
+        return snapshot
+    wave = snapshot.wave
+    boss = EnemySnapshot(
+        enemy_id=snapshot.next_enemy_id,
+        kind=EnemyKind.BOSS,
+        position=boss_spawn_point(wave),
+        radius=boss_radius(wave),
+        health=boss_max_health(wave),
+        max_health=boss_max_health(wave),
+        boss_wave=wave,
+    )
+    snapshot = replace(
+        snapshot,
+        boss=boss,
+        boss_pending=False,
+        next_enemy_id=snapshot.next_enemy_id + 1,
+    )
+    events.append(BossAppeared(wave, boss.position))
+    return snapshot
+
+
+def _append_event_effects(
+    snapshot: GameSnapshot, events: list[GameEvent]
+) -> GameSnapshot:
+    extra: list[EffectSnapshot] = []
+    for event in events:
+        if isinstance(event, PulseHit):
+            extra.append(
+                EffectSnapshot(EffectKind.HIT, event.position, 26.0, 10, 10)
+            )
+        elif isinstance(event, EnemyDefeated):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.DEATH, event.position, 34.0, 14, 14
+                )
+            )
+        elif isinstance(event, BloaterExploded):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.BLAST,
+                    event.position,
+                    BLOATER_EXPLOSION_RADIUS,
+                    18,
+                    18,
+                )
+            )
+        elif isinstance(event, BossSlam):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.BOSS_SLAM, event.position, 70.0, 16, 16
+                )
+            )
+        elif isinstance(event, PlayerDamaged):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.HIT,
+                    snapshot.player(event.role).position,
+                    28.0,
+                    10,
+                    10,
+                )
+            )
+        elif isinstance(event, ShieldBlocked):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.BLOCK,
+                    snapshot.player(event.role).position,
+                    44.0,
+                    12,
+                    12,
+                )
+            )
+        elif isinstance(event, PlayerRevived):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.REVIVE,
+                    snapshot.player(event.role).position,
+                    48.0,
+                    18,
+                    18,
+                )
+            )
+        elif isinstance(event, PlayerDowned):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.DEATH,
+                    snapshot.player(event.role).position,
+                    46.0,
+                    16,
+                    16,
+                )
+            )
+        elif isinstance(event, GeneratorDamaged):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.HIT,
+                    snapshot.generator.position,
+                    36.0,
+                    10,
+                    10,
+                )
+            )
+        elif isinstance(event, TurretDamaged):
+            turret = next(
+                (
+                    candidate
+                    for candidate in snapshot.turrets
+                    if candidate.turret_id == event.turret_id
+                ),
+                None,
+            )
+            if turret is not None:
+                extra.append(
+                    EffectSnapshot(
+                        EffectKind.HIT, turret.position, 30.0, 10, 10
+                    )
+                )
+        elif isinstance(event, TurretDestroyed):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.DEATH, event.position, 36.0, 14, 14
+                )
+            )
+        elif isinstance(event, TurretFired):
+            extra.append(
+                EffectSnapshot(
+                    EffectKind.HIT, event.target_position, 22.0, 8, 8
+                )
+            )
+    if not extra:
+        return snapshot
+    return replace(snapshot, effects=snapshot.effects + tuple(extra))
 
 
 def _turret_position_is_legal(
@@ -883,21 +1046,35 @@ def _advance_turrets(
     if not snapshot.turrets:
         return snapshot
     enemies = list(snapshot.enemies)
+    boss = snapshot.boss
     scrap = snapshot.scrap
+    power_level = snapshot.upgrade_level(UpgradeKind.TURRET_POWER)
+    damage = turret_attack_damage(power_level)
+    reach = turret_range(power_level)
+    interval = turret_attack_interval_ticks(power_level)
     turrets: list[TurretSnapshot] = []
     shots: list[TurretShotSnapshot] = list(snapshot.turret_shots)
     for turret in snapshot.turrets:
         cooldown = max(0, turret.attack_cooldown_ticks - 1)
-        if not turret.wreck and cooldown == 0 and enemies:
+        if not turret.wreck and cooldown == 0 and (enemies or boss is not None):
             target_index: int | None = None
             target_distance = math.inf
             for index, enemy in enumerate(enemies):
                 distance = (enemy.position - turret.position).length()
-                if distance <= TURRET_RANGE and distance < target_distance:
+                if distance <= reach and distance < target_distance:
                     target_index = index
                     target_distance = distance
-            if target_index is not None:
-                target = enemies[target_index]
+            target_is_boss = False
+            if (
+                boss is not None
+                and (boss.position - turret.position).length() < target_distance
+                and (boss.position - turret.position).length() <= reach
+            ):
+                target_is_boss = True
+            target = boss if target_is_boss else (
+                enemies[target_index] if target_index is not None else None
+            )
+            if target is not None:
                 events.append(
                     TurretFired(
                         turret.turret_id,
@@ -914,20 +1091,21 @@ def _advance_turrets(
                         remaining_ticks=TURRET_SHOT_EFFECT_TICKS,
                     )
                 )
-                damaged, reward = _hit_enemy(
-                    target, TURRET_ATTACK_DAMAGE, events
-                )
+                damaged, reward = _hit_enemy(target, damage, events)
                 scrap += reward
-                if damaged is None:
-                    enemies.pop(target_index)
+                if target_is_boss:
+                    boss = damaged
+                elif damaged is None:
+                    enemies.pop(target_index)  # type: ignore[arg-type]
                 else:
-                    enemies[target_index] = damaged
-                cooldown = TURRET_ATTACK_INTERVAL_TICKS
+                    enemies[target_index] = damaged  # type: ignore[index]
+                cooldown = interval
         turrets.append(replace(turret, attack_cooldown_ticks=cooldown))
     return replace(
         snapshot,
         turrets=tuple(turrets),
         enemies=tuple(enemies),
+        boss=boss,
         scrap=scrap,
         turret_shots=tuple(shots),
     )
@@ -1302,6 +1480,8 @@ def _wave_is_clear(snapshot: GameSnapshot) -> bool:
         snapshot.pending_spawns == 0
         and not snapshot.spawn_warnings
         and not snapshot.enemies
+        and snapshot.boss is None
+        and not snapshot.boss_pending
     )
 
 
@@ -1505,6 +1685,16 @@ def _guard_attack(
         if distance == 0.0 or facing.dot(offset.normalized()) >= minimum_dot - 1e-9:
             target_ids.add(enemy.enemy_id)
 
+    boss = snapshot.boss
+    if boss is not None:
+        offset = boss.position - guard.position
+        distance = offset.length()
+        if distance <= weapon.reach and (
+            distance == 0.0
+            or facing.dot(offset.normalized()) >= minimum_dot - 1e-9
+        ):
+            target_ids.add(boss.enemy_id)
+
     enemies: list[EnemySnapshot] = []
     defeated = 0
     hit_positions: list[Vec2] = []
@@ -1518,10 +1708,17 @@ def _guard_attack(
         if damaged is not None:
             enemies.append(damaged)
 
+    if boss is not None and boss.enemy_id in target_ids:
+        hit_positions.append(boss.position)
+        damaged, reward = _hit_enemy(boss, slash_damage, events)
+        defeated += reward
+        boss = damaged
+
     snapshot = replace(
         snapshot,
         guard=guard,
         enemies=tuple(enemies),
+        boss=boss,
         scrap=snapshot.scrap + defeated,
     )
     for position in hit_positions:
@@ -1591,6 +1788,7 @@ def _advance_projectiles(
     snapshot: GameSnapshot,
 ) -> tuple[GameSnapshot, list[GameEvent]]:
     enemies = list(snapshot.enemies)
+    boss = snapshot.boss
     scrap = snapshot.scrap
     events: list[GameEvent] = []
     remaining_projectiles: list[ProjectileSnapshot] = []
@@ -1603,6 +1801,7 @@ def _advance_projectiles(
             continue
         end = projectile.position + projectile.direction * travel
         hit_index: int | None = None
+        hit_boss = False
         hit_t: float | None = None
 
         for index, enemy in enumerate(enemies):
@@ -1615,7 +1814,16 @@ def _advance_projectiles(
                 hit_index = index
                 hit_t = t
 
-        if hit_index is None:
+        if boss is not None:
+            t = segment_circle_entry(
+                projectile.position, end, boss.position, boss.radius
+            )
+            if t is not None and (hit_t is None or t < hit_t):
+                hit_index = None
+                hit_boss = True
+                hit_t = t
+
+        if hit_index is None and not hit_boss:
             remaining = projectile.remaining_distance - travel
             if remaining > 1e-9:
                 remaining_projectiles.append(
@@ -1627,24 +1835,32 @@ def _advance_projectiles(
                 )
             continue
 
-        enemy = enemies[hit_index]
         hit_position = projectile.position + projectile.direction * (
             travel * (hit_t or 0.0)
         )
         events.append(PulseHit(hit_position))
-        damaged, reward = _hit_enemy(
-            enemy, projectile.damage, events
-        )
-        scrap += reward
-        if damaged is None:
-            enemies.pop(hit_index)
+        if hit_boss:
+            assert boss is not None
+            damaged, reward = _hit_enemy(boss, projectile.damage, events)
+            scrap += reward
+            boss = damaged
         else:
-            enemies[hit_index] = damaged
+            assert hit_index is not None
+            enemy = enemies[hit_index]
+            damaged, reward = _hit_enemy(
+                enemy, projectile.damage, events
+            )
+            scrap += reward
+            if damaged is None:
+                enemies.pop(hit_index)
+            else:
+                enemies[hit_index] = damaged
 
     return (
         replace(
             snapshot,
             enemies=tuple(enemies),
+            boss=boss,
             projectiles=tuple(remaining_projectiles),
             scrap=scrap,
         ),
@@ -1722,13 +1938,89 @@ def _advance_enemies(
         if enemy is not None:
             enemies.append(enemy)
 
+    boss = snapshot.boss
+    if boss is not None:
+        boss, guard, engineer = _advance_boss(
+            boss, guard, engineer, events, hit_roles
+        )
+
     return replace(
         snapshot,
         enemies=tuple(enemies),
+        boss=boss,
         guard=guard,
         engineer=engineer,
         generator=generator,
         turrets=tuple(turrets),
+    )
+
+
+def _advance_boss(
+    enemy: EnemySnapshot,
+    guard: PlayerSnapshot,
+    engineer: PlayerSnapshot,
+    events: list[GameEvent],
+    hit_roles: set[Role],
+) -> tuple[EnemySnapshot, PlayerSnapshot, PlayerSnapshot]:
+    """A boss only ever hunts standing players, never facilities."""
+    cooldown = max(0, enemy.attack_cooldown_ticks - 1)
+    candidates: list[tuple[float, int, Role]] = []
+    if not guard.downed:
+        candidates.append(
+            ((enemy.position - guard.position).length(), 0, Role.GUARD)
+        )
+    if not engineer.downed:
+        candidates.append(
+            ((enemy.position - engineer.position).length(), 1, Role.ENGINEER)
+        )
+    if not candidates:
+        return replace(enemy, attack_cooldown_ticks=cooldown), guard, engineer
+
+    _, _, target_role = min(
+        candidates, key=lambda candidate: (candidate[0], candidate[1])
+    )
+    target = guard if target_role is Role.GUARD else engineer
+    offset = target.position - enemy.position
+    distance = offset.length()
+    stop_distance = enemy.radius + target.radius + BOSS_ATTACK_REACH
+    position = enemy.position
+    if distance > stop_distance:
+        step = min(
+            boss_speed(enemy.boss_wave) * FIXED_DT,
+            distance - stop_distance,
+        )
+        position = enemy.position + offset.normalized() * step
+        distance = (target.position - position).length()
+
+    if distance <= stop_distance + 1e-9 and cooldown == 0:
+        if target_role is Role.GUARD and _shield_blocks(
+            guard, guard.position - position
+        ):
+            events.append(ShieldBlocked(Role.GUARD))
+        else:
+            damage = boss_damage(enemy.boss_wave)
+            if target_role is Role.GUARD:
+                guard, _ = _damage_player(guard, damage, events)
+            else:
+                engineer, _ = _damage_player(engineer, damage, events)
+            hit_roles.add(target_role)
+            events.append(BossSlam(target.position))
+        cooldown = boss_attack_interval_ticks(enemy.boss_wave)
+
+    target_kind = (
+        EnemyTargetKind.GUARD
+        if target_role is Role.GUARD
+        else EnemyTargetKind.ENGINEER
+    )
+    return (
+        replace(
+            enemy,
+            position=position,
+            attack_cooldown_ticks=cooldown,
+            target_kind=target_kind,
+        ),
+        guard,
+        engineer,
     )
 
 

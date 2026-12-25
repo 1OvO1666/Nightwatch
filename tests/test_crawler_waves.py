@@ -1,3 +1,4 @@
+from dataclasses import replace
 import math
 
 import pytest
@@ -9,6 +10,7 @@ from nightwatch.core import (
     FIELD_HEIGHT,
     FIELD_WIDTH,
     GameLost,
+    GameSession,
     GameSession,
     GameStarted,
     GameWon,
@@ -812,6 +814,8 @@ def start_wave_two_with_guard_at(session: GameSession, target: Vec2) -> None:
         session, lambda snapshot: snapshot.phase is Phase.INTERMISSION
     )
     move_guard_to(session, target)
+    # Face the chargers coming in from the left so shield tests get a frontal hit.
+    session.step(InputFrame(guard=PlayerInput(move=Vec2(-1.0, 0.0))))
     session.step(
         InputFrame(
             guard=PlayerInput(attack_pressed=True),
@@ -827,14 +831,10 @@ def down_engineer_near_guard(session: GameSession) -> None:
     fight_at_generator_until(
         session, lambda snapshot: snapshot.phase is Phase.INTERMISSION
     )
-    for _ in range(83):
-        session.step(InputFrame(guard=PlayerInput(move=Vec2(-1.0, 0.0))))
-    for _ in range(11):
-        session.step(InputFrame(guard=PlayerInput(move=Vec2(0.0, 1.0))))
-    for _ in range(115):
-        session.step(InputFrame(engineer=PlayerInput(move=Vec2(-1.0, 0.0))))
-    for _ in range(37):
-        session.step(InputFrame(engineer=PlayerInput(move=Vec2(0.0, -1.0))))
+    # Park the engineer slightly closer to the left charger spawn than the
+    # guard, inside revive range, so the chargers down the engineer first.
+    move_guard_to(session, Vec2(250.0, 360.0))
+    move_engineer_to(session, Vec2(200.0, 360.0))
     assert (
         session.snapshot.guard.position - session.snapshot.engineer.position
     ).length() <= 70.0
@@ -1064,14 +1064,8 @@ def test_charger_dash_hits_the_generator_first_for_55_and_then_rests() -> None:
     fight_at_generator_until(
         session, lambda snapshot: snapshot.phase is Phase.INTERMISSION
     )
-    for _ in range(74):
-        session.step(InputFrame(guard=PlayerInput(move=Vec2(1.0, 0.0))))
-    for _ in range(11):
-        session.step(InputFrame(guard=PlayerInput(move=Vec2(0.0, 1.0))))
-    for _ in range(46):
-        session.step(InputFrame(engineer=PlayerInput(move=Vec2(1.0, 0.0))))
-    for _ in range(5):
-        session.step(InputFrame(engineer=PlayerInput(move=Vec2(0.0, -1.0))))
+    move_guard_to(session, Vec2(900.0, 420.0))
+    move_engineer_to(session, Vec2(1000.0, 500.0))
     assert session.snapshot.guard.position.x > 850.0
     assert session.snapshot.engineer.position.x > 950.0
 
@@ -1336,17 +1330,17 @@ def test_clearing_a_wave_heals_damaged_players_at_the_intermission() -> None:
         )
     )
     assert session.snapshot.wave == 2
-    reach_one_charger_with_no_crawlers(session)
-    move_guard_to(session, Vec2(500.0, 360.0))
-
-    for _ in range(500):
-        session.step()
-        if session.snapshot.guard.health < 180:
-            break
-        assert session.snapshot.phase is Phase.PLAYING
-
-    assert session.snapshot.guard.health == 125
-    clear_chargers_with_guard(session)
+    wave_two = session.snapshot
+    session = GameSession.restore(
+        replace(
+            wave_two,
+            guard=replace(wave_two.guard, health=125),
+            engineer=replace(wave_two.engineer, health=70),
+        )
+    )
+    fight_at_generator_until(
+        session, lambda snapshot: snapshot.phase is Phase.INTERMISSION
+    )
     snapshot = session.snapshot
     assert snapshot.phase is Phase.INTERMISSION
     assert snapshot.guard.health == snapshot.guard.max_health == 180

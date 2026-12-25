@@ -41,6 +41,7 @@ from .core import (
 from .core.data import (
     BLOATER_EXPLOSION_RADIUS,
     BLOATER_FUSE_TICKS,
+    BOSS_NAME,
     CHARGER_CHARGE_TICKS,
     DOWNED_DURATION_TICKS,
     FIXED_FPS,
@@ -195,6 +196,11 @@ ULTIMATE_GUARD_FILL = (255, 214, 120)
 ULTIMATE_GUARD_EDGE = (255, 250, 224)
 ULTIMATE_ENGINEER_FILL = (255, 170, 90)
 ULTIMATE_ENGINEER_EDGE = (255, 246, 210)
+BOSS_BODY = (150, 44, 110)
+BOSS_INNER = (70, 16, 60)
+BOSS_OUTLINE = (255, 194, 230)
+BOSS_EYE = (255, 230, 150)
+BOSS_BAR_FILL = (238, 104, 150)
 READY_COLOUR = (132, 228, 170)
 NOT_READY_COLOUR = (180, 193, 214)
 DEFEAT_COLOUR = (255, 128, 128)
@@ -512,7 +518,7 @@ class Renderer:
         self._text(GAME_TITLE, 84, TITLE_GOLD, (640.0, 120.0), bold=True)
         self._text(TITLE_SUBTITLE, 26, BODY_TEXT, (640.0, 193.0))
 
-        panel = pygame.Rect(230, 218, 820, 476)
+        panel = pygame.Rect(230, 214, 820, 464)
         self._draw_panel(panel)
 
         self._text(
@@ -533,7 +539,7 @@ class Renderer:
             key_size=17,
             action_size=18,
         )
-        self._text(TITLE_TAGLINE, 16, MUTED_TEXT, (640.0, 681.0))
+        self._text(TITLE_TAGLINE, 16, MUTED_TEXT, (640.0, 697.0))
 
     def _draw_panel(self, rect: pygame.Rect) -> None:
         shadow = pygame.Rect(rect.x + 6, rect.y + 8, rect.width, rect.height)
@@ -609,6 +615,8 @@ class Renderer:
             self._draw_spawn_warning(warning)
         for enemy in snapshot.enemies:
             self._draw_enemy(enemy)
+        if snapshot.boss is not None:
+            self._draw_boss(snapshot.boss)
         for shot in snapshot.turret_shots:
             self._draw_turret_shot(shot)
         for projectile in snapshot.projectiles:
@@ -621,6 +629,7 @@ class Renderer:
             self._draw_player(player, shield_max_ticks=shield_max_ticks)
         self._draw_repair_channels(snapshot)
         self._draw_hud(snapshot)
+        self._draw_boss_bar(snapshot)
         self._draw_status_chips(snapshot)
         self._draw_placement_feedback(snapshot)
 
@@ -1283,6 +1292,139 @@ class Renderer:
             self._draw_charger(enemy)
         elif enemy.kind is EnemyKind.BLOATER:
             self._draw_bloater(enemy)
+        elif enemy.kind is EnemyKind.BOSS:
+            self._draw_boss(enemy)
+
+    def _draw_boss(self, enemy: EnemySnapshot) -> None:
+        cx = round(enemy.position.x)
+        cy = round(enemy.position.y)
+        r = round(enemy.radius)
+        phase = enemy.enemy_id * 0.9 + enemy.boss_wave * 0.5
+
+        aura_size = (r + 28) * 2
+        aura = pygame.Surface((aura_size, aura_size), pygame.SRCALPHA)
+        centre = (r + 28, r + 28)
+        pygame.draw.circle(aura, (196, 76, 150, 42), centre, r + 24)
+        pygame.draw.circle(aura, (255, 170, 220, 110), centre, r + 18, width=2)
+        self.surface.blit(aura, (cx - r - 28, cy - r - 28))
+
+        for index in range(12):
+            angle = index * math.tau / 12 + phase
+            side_angle = 0.17
+            left = (
+                round(cx + math.cos(angle - side_angle) * r * 0.86),
+                round(cy + math.sin(angle - side_angle) * r * 0.86),
+            )
+            right = (
+                round(cx + math.cos(angle + side_angle) * r * 0.86),
+                round(cy + math.sin(angle + side_angle) * r * 0.86),
+            )
+            tip = (
+                round(cx + math.cos(angle) * (r + 9)),
+                round(cy + math.sin(angle) * (r + 9)),
+            )
+            pygame.draw.polygon(self.surface, BOSS_BODY, [left, tip, right])
+            pygame.draw.polygon(self.surface, BOSS_OUTLINE, [left, tip, right], width=1)
+
+        body = []
+        for index in range(16):
+            angle = index * math.tau / 16 + phase * 0.25
+            body_radius = r * (1.0 if index % 2 == 0 else 0.82)
+            body.append(
+                (
+                    round(cx + math.cos(angle) * body_radius),
+                    round(cy + math.sin(angle) * body_radius),
+                )
+            )
+        pygame.draw.polygon(self.surface, BOSS_BODY, body)
+        pygame.draw.polygon(self.surface, BOSS_OUTLINE, body, width=3)
+        pygame.draw.circle(
+            self.surface, BOSS_INNER, (cx, cy), max(4, round(r * 0.55))
+        )
+        pygame.draw.circle(
+            self.surface,
+            BOSS_OUTLINE,
+            (cx, cy),
+            max(4, round(r * 0.55)),
+            width=2,
+        )
+
+        for side in (-1, 1):
+            eye_x = cx + round(side * r * 0.42)
+            eye_y = cy - round(r * 0.22)
+            pygame.draw.circle(
+                self.surface, BOSS_EYE, (eye_x, eye_y), max(3, r // 5)
+            )
+            pygame.draw.circle(
+                self.surface,
+                BOSS_INNER,
+                (eye_x, eye_y),
+                max(1, r // 10),
+            )
+            horn_base = (cx + round(side * r * 0.42), cy - round(r * 0.62))
+            horn_tip = (cx + round(side * r * 0.78), cy - round(r * 1.18))
+            horn_back = (cx + round(side * r * 0.82), cy - round(r * 0.4))
+            pygame.draw.polygon(
+                self.surface,
+                BOSS_OUTLINE,
+                [horn_base, horn_tip, horn_back],
+            )
+
+        _health_bar(
+            self.surface,
+            cx - r - 20,
+            cy - r - 22,
+            2 * r + 40,
+            7,
+            enemy.health,
+            enemy.max_health,
+            BOSS_BAR_FILL,
+        )
+        self._text(
+            f"{BOSS_NAME} · {enemy.boss_wave} 阶",
+            15,
+            BOSS_OUTLINE,
+            (cx, cy - r - 28),
+            anchor="midbottom",
+            bold=True,
+        )
+
+    def _draw_boss_bar(self, snapshot: GameSnapshot) -> None:
+        boss = snapshot.boss
+        if boss is None:
+            return
+        rect = pygame.Rect(360, 72, 520, 40)
+        overlay = pygame.Surface(rect.size, pygame.SRCALPHA)
+        overlay.fill((24, 8, 24, 212))
+        self.surface.blit(overlay, rect.topleft)
+        pygame.draw.rect(
+            self.surface, BOSS_OUTLINE, rect, width=2, border_radius=12
+        )
+        self._text(
+            f"{BOSS_NAME} · 第 {boss.boss_wave} 阶",
+            17,
+            BOSS_OUTLINE,
+            (rect.x + 12.0, rect.centery),
+            anchor="midleft",
+            bold=True,
+        )
+        _health_bar(
+            self.surface,
+            rect.x + 190,
+            rect.centery - 5,
+            240,
+            10,
+            boss.health,
+            boss.max_health,
+            BOSS_BAR_FILL,
+        )
+        self._text(
+            f"{round(boss.health)} / {boss.max_health}",
+            14,
+            BODY_TEXT,
+            (rect.right - 10.0, rect.centery),
+            anchor="midright",
+        )
 
     def _draw_crawler(self, enemy: EnemySnapshot) -> None:
         cx = round(enemy.position.x)
@@ -1559,6 +1701,9 @@ class Renderer:
         elif warning.kind is EnemyKind.BLOATER:
             colour = BLOATER_OUTLINE
             label = "爆破者"
+        elif warning.kind is EnemyKind.BOSS:
+            colour = BOSS_OUTLINE
+            label = BOSS_NAME
         else:
             colour = WARNING_COLOUR
             label = "爬行者"
@@ -1866,9 +2011,9 @@ class Renderer:
         )
 
         for index, definition in enumerate(UPGRADES):
-            top = 160 + index * 45
+            top = 156 + index * 41
             selected = snapshot.catalogue_highlight is definition.kind
-            row = pygame.Rect(88, top, 1104, 40)
+            row = pygame.Rect(88, top, 1104, 36)
             if selected:
                 fill = CATALOGUE_ROW_HIGHLIGHT_FILL
             elif index % 2:
@@ -1888,9 +2033,9 @@ class Renderer:
                     self.surface,
                     CATALOGUE_ROW_HIGHLIGHT_EDGE,
                     [
-                        (102, top + 13),
-                        (102, top + 27),
-                        (114, top + 20),
+                        (102, top + 11),
+                        (102, top + 25),
+                        (114, top + 18),
                     ],
                 )
 
@@ -1899,7 +2044,7 @@ class Renderer:
                 CATALOGUE_OWNER_LABELS[definition.owner],
                 16,
                 CATALOGUE_OWNER_COLOURS[definition.owner],
-                (124.0, top + 20.0),
+                (124.0, top + 18.0),
                 anchor="midleft",
                 bold=True,
             )
@@ -1907,7 +2052,7 @@ class Renderer:
                 definition.name,
                 19,
                 BODY_TEXT if selected else (218, 226, 242),
-                (216.0, top + 20.0),
+                (216.0, top + 18.0),
                 anchor="midleft",
                 bold=selected,
             )
@@ -1915,7 +2060,7 @@ class Renderer:
                 f"等级 {level} / {UPGRADE_MAX_LEVEL}",
                 16,
                 BODY_TEXT,
-                (420.0, top + 20.0),
+                (420.0, top + 18.0),
                 anchor="midleft",
             )
             for pip_index in range(UPGRADE_MAX_LEVEL):
@@ -1924,14 +2069,14 @@ class Renderer:
                     pygame.draw.circle(
                         self.surface,
                         ACCENT_GOLD,
-                        (pip_x, top + 20),
+                        (pip_x, top + 18),
                         5,
                     )
                 else:
                     pygame.draw.circle(
                         self.surface,
                         PANEL_EDGE,
-                        (pip_x, top + 20),
+                        (pip_x, top + 18),
                         5,
                         width=1,
                     )
@@ -1939,7 +2084,7 @@ class Renderer:
                 definition.effect,
                 15,
                 MUTED_TEXT,
-                (600.0, top + 20.0),
+                (600.0, top + 18.0),
                 anchor="midleft",
             )
             if level >= UPGRADE_MAX_LEVEL:
@@ -1955,7 +2100,7 @@ class Renderer:
                 price_text,
                 17,
                 price_colour,
-                (1184.0, top + 20.0),
+                (1184.0, top + 18.0),
                 anchor="midright",
                 bold=level < UPGRADE_MAX_LEVEL,
             )

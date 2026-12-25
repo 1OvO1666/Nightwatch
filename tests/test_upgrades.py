@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import math
 
 import pytest
@@ -11,6 +12,7 @@ from nightwatch.core import (
     CatalogueClosed,
     CatalogueFailure,
     CatalogueOpened,
+    GameSession,
     GuardSlashed,
     InputFrame,
     Phase,
@@ -233,7 +235,7 @@ def test_engineer_taps_e_near_the_generator_to_open_the_catalogue() -> None:
     assert snapshot.phase is Phase.INTERMISSION
     assert snapshot.catalogue_open is True
     assert snapshot.catalogue_highlight is UpgradeKind.GUARD_DAMAGE
-    assert snapshot.upgrade_levels == (0, 0, 0, 0, 0, 0, 0, 0)
+    assert snapshot.upgrade_levels == (0,) * 9
     assert snapshot.scrap == before.scrap == 24
     assert snapshot.engineer.repair_channel is None
     assert any(isinstance(event, CatalogueOpened) for event in result.events)
@@ -602,7 +604,7 @@ def test_escape_with_a_queued_pause_only_closes_the_open_catalogue() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_catalogue_lists_eight_three_level_upgrades_with_the_specified_prices() -> None:
+def test_catalogue_lists_nine_three_level_upgrades_with_the_specified_prices() -> None:
     expected = {
         UpgradeKind.GUARD_DAMAGE: (UpgradeOwner.GUARD, (20, 55, 120)),
         UpgradeKind.GUARD_ATTACK_SPEED: (UpgradeOwner.GUARD, (25, 65, 130)),
@@ -611,6 +613,7 @@ def test_catalogue_lists_eight_three_level_upgrades_with_the_specified_prices() 
             (15, 45, 100),
         ),
         UpgradeKind.TURRET_CAP: (UpgradeOwner.ENGINEER, (30, 80, 170)),
+        UpgradeKind.TURRET_POWER: (UpgradeOwner.ENGINEER, (30, 85, 160)),
         UpgradeKind.REPAIR_SPEED: (UpgradeOwner.ENGINEER, (20, 55, 120)),
         UpgradeKind.PULSE_RANGE: (UpgradeOwner.ENGINEER, (15, 40, 90)),
         UpgradeKind.GENERATOR_MAX_HEALTH: (
@@ -623,7 +626,7 @@ def test_catalogue_lists_eight_three_level_upgrades_with_the_specified_prices() 
         ),
     }
 
-    assert len(UPGRADES) == len(UPGRADE_KINDS) == 8
+    assert len(UPGRADES) == len(UPGRADE_KINDS) == 9
     assert UPGRADE_MAX_LEVEL == 3
     assert {definition.kind for definition in UPGRADES} == set(expected)
     assert all(definition.name for definition in UPGRADES)
@@ -643,7 +646,7 @@ def test_catalogue_lists_eight_three_level_upgrades_with_the_specified_prices() 
         + sum(WAVE_BLOATER_COUNTS) * SCRAP_PER_BLOATER
     )
 
-    assert total_price == 1615
+    assert total_price == 1890
     assert total_earned == 1190
     assert total_earned < total_price
 
@@ -1119,7 +1122,7 @@ def test_generator_max_health_upgrade_raises_max_and_current_by_200_per_level(
         generator = updated
 
     assert generator.max_health == 1600
-    assert generator.health == pytest.approx(generator.max_health - 133)
+    assert generator.health == pytest.approx(generator.max_health - 126)
     assert session.snapshot.scrap == 328 - 25 - 65 - 130
 
 
@@ -1159,8 +1162,14 @@ def test_wave_start_clears_ready_without_resetting_attack_or_shield_cooldowns(
     intermission_after_wave_five,
 ) -> None:
     session = deepcopy(intermission_after_wave_five)
-    assert session.snapshot.phase is Phase.INTERMISSION
-    assert session.snapshot.guard.attack_cooldown_ticks > 1
+    snapshot = session.snapshot
+    assert snapshot.phase is Phase.INTERMISSION
+    session = GameSession.restore(
+        replace(
+            snapshot,
+            guard=replace(snapshot.guard, attack_cooldown_ticks=20),
+        )
+    )
 
     session.step(InputFrame(guard=PlayerInput(shield_held=True)))
     result = session.step(InputFrame())

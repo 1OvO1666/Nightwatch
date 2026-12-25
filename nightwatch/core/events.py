@@ -55,6 +55,21 @@ class EngineerUltimateUsed:
 
 
 @dataclass(frozen=True, slots=True)
+class BossAppeared:
+    """The wave's boss entered the field after the regular enemies fell."""
+
+    wave: int
+    position: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class BossSlam:
+    """A boss landed a heavy blow on a player."""
+
+    position: Vec2
+
+
+@dataclass(frozen=True, slots=True)
 class EnemyDefeated:
     """A monster was killed and its scrap reward was added to the shared pool."""
 
@@ -257,6 +272,8 @@ GameEvent = (
     | GuardSlashed
     | GuardUltimateUsed
     | EngineerUltimateUsed
+    | BossAppeared
+    | BossSlam
     | EnemyDefeated
     | BloaterExploded
     | PulseFired

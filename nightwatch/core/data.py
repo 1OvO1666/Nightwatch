@@ -36,6 +36,7 @@ class EnemyKind(Enum):
     CRAWLER = "crawler"
     CHARGER = "charger"
     BLOATER = "bloater"
+    BOSS = "boss"
 
 CRAWLER_SPAWN_INTERVAL_TICKS = 150
 CRAWLER_WARNING_TICKS = 60
@@ -64,6 +65,22 @@ BLOATER_FUSE_TICKS = 72
 BLOATER_EXPLOSION_RADIUS = 110.0
 BLOATER_EXPLOSION_PLAYER_DAMAGE = 50
 BLOATER_EXPLOSION_FACILITY_DAMAGE = 55
+
+# One boss closes every wave. Every stat grows slowly with the wave number
+# while wave one still stays well above a single crawler.
+BOSS_BASE_HEALTH = 150
+BOSS_HEALTH_PER_WAVE = 30
+BOSS_BASE_RADIUS = 27.0
+BOSS_RADIUS_PER_WAVE = 0.6
+BOSS_BASE_SPEED = 86.0
+BOSS_SPEED_PER_WAVE = 1.5
+BOSS_BASE_DAMAGE = 12
+BOSS_DAMAGE_PER_WAVE = 1
+BOSS_ATTACK_INTERVAL_TICKS = 95
+BOSS_ATTACK_INTERVAL_DECREASE_PER_WAVE = 2
+BOSS_MIN_ATTACK_INTERVAL_TICKS = 60
+BOSS_ATTACK_REACH = 8.0
+BOSS_NAME = "夜魇首领"
 
 # 0.46 s and 0.36 s rounded up to whole 60 Hz ticks.
 GUARD_ATTACK_COOLDOWN_SECONDS = 0.46
@@ -98,6 +115,9 @@ TURRET_REPAIR_RANGE = 72.0
 TURRET_PLACEMENT_FEEDBACK_TICKS = 90
 # 0.13 s at 60 Hz: how long a turret's visible shot tracer lingers.
 TURRET_SHOT_EFFECT_TICKS = 8
+TURRET_POWER_DAMAGE_BONUS = 0.25
+TURRET_POWER_SPEED_FACTOR = 0.90
+TURRET_POWER_RANGE_BONUS = 20.0
 
 GENERATOR_REPAIR_RANGE = 96.0
 REPAIR_HP_PER_SECOND = 45.0
@@ -136,6 +156,7 @@ class UpgradeKind(Enum):
     GUARD_ATTACK_SPEED = "guard_attack_speed"
     GUARD_SHIELD_DURATION = "guard_shield_duration"
     TURRET_CAP = "turret_cap"
+    TURRET_POWER = "turret_power"
     REPAIR_SPEED = "repair_speed"
     PULSE_RANGE = "pulse_range"
     GENERATOR_MAX_HEALTH = "generator_max_health"
@@ -181,6 +202,13 @@ UPGRADES: tuple[UpgradeDefinition, ...] = (
         UpgradeOwner.ENGINEER,
         (30, 80, 170),
         "炮塔上限每级 +1 座",
+    ),
+    UpgradeDefinition(
+        UpgradeKind.TURRET_POWER,
+        "炮塔强化↑",
+        UpgradeOwner.ENGINEER,
+        (30, 85, 160),
+        "炮塔伤害 +25%、射速 +10%、射程 +20 px 每级",
     ),
     UpgradeDefinition(
         UpgradeKind.REPAIR_SPEED,
@@ -384,6 +412,34 @@ def wave_spawn_plan(wave: int) -> tuple[EnemyKind, ...]:
     return tuple(plan)
 
 
+def boss_max_health(wave: int) -> int:
+    return BOSS_BASE_HEALTH + BOSS_HEALTH_PER_WAVE * (wave - 1)
+
+
+def boss_radius(wave: int) -> float:
+    return BOSS_BASE_RADIUS + BOSS_RADIUS_PER_WAVE * (wave - 1)
+
+
+def boss_speed(wave: int) -> float:
+    return BOSS_BASE_SPEED + BOSS_SPEED_PER_WAVE * (wave - 1)
+
+
+def boss_damage(wave: int) -> int:
+    return BOSS_BASE_DAMAGE + BOSS_DAMAGE_PER_WAVE * (wave - 1)
+
+
+def boss_attack_interval_ticks(wave: int) -> int:
+    return max(
+        BOSS_MIN_ATTACK_INTERVAL_TICKS,
+        BOSS_ATTACK_INTERVAL_TICKS
+        - BOSS_ATTACK_INTERVAL_DECREASE_PER_WAVE * (wave - 1),
+    )
+
+
+def boss_spawn_point(wave: int) -> Vec2:
+    return CRAWLER_SPAWN_POINTS[(wave * 5) % len(CRAWLER_SPAWN_POINTS)]
+
+
 def scrap_reward(kind: EnemyKind) -> int:
     if kind is EnemyKind.CRAWLER:
         return SCRAP_PER_CRAWLER
@@ -391,6 +447,8 @@ def scrap_reward(kind: EnemyKind) -> int:
         return SCRAP_PER_CHARGER
     if kind is EnemyKind.BLOATER:
         return SCRAP_PER_BLOATER
+    if kind is EnemyKind.BOSS:
+        return 0
     raise ValueError(f"unknown enemy kind: {kind!r}")
 
 
@@ -411,6 +469,23 @@ def guard_shield_duration_ticks(level: int) -> int:
 
 def turret_cap(level: int) -> int:
     return TURRET_CAP + TURRET_CAP_BONUS * level
+
+
+def turret_attack_damage(level: int) -> float:
+    return TURRET_ATTACK_DAMAGE * (
+        1.0 + TURRET_POWER_DAMAGE_BONUS * level
+    )
+
+
+def turret_attack_interval_ticks(level: int) -> int:
+    return max(
+        1,
+        math.ceil(TURRET_ATTACK_INTERVAL_TICKS * (TURRET_POWER_SPEED_FACTOR**level)),
+    )
+
+
+def turret_range(level: int) -> float:
+    return TURRET_RANGE + TURRET_POWER_RANGE_BONUS * level
 
 
 def repair_hp_per_tick(level: int) -> float:

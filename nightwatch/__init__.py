@@ -2,6 +2,8 @@
 
 from .core import (
     CatalogueClosed,
+    BossAppeared,
+    BossSlam,
     CatalogueFailure,
     CatalogueFeedback,
     CatalogueOpened,
@@ -75,6 +77,8 @@ __version__ = "0.1.0"
 
 __all__ = [
     "CatalogueClosed",
+    "BossAppeared",
+    "BossSlam",
     "CatalogueFailure",
     "CatalogueFeedback",
     "CatalogueOpened",

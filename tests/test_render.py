@@ -529,11 +529,11 @@ def test_renderer_draws_the_catalogue_highlight_levels_prices_feedback_and_readi
     assert highlight_frame != opened_frame
 
     renderer.draw(
-        replace(opened, upgrade_levels=(1, 0, 0, 0, 0, 0, 0, 0))
+        replace(opened, upgrade_levels=(1, 0, 0, 0, 0, 0, 0, 0, 0))
     )
     assert frame_bytes(surface) != opened_frame
 
-    renderer.draw(replace(opened, upgrade_levels=(3, 3, 3, 3, 3, 3, 3, 3)))
+    renderer.draw(replace(opened, upgrade_levels=(3,) * 9))
     maxed_frame = frame_bytes(surface)
     assert maxed_frame != opened_frame
 
@@ -780,3 +780,27 @@ def test_renderer_draws_every_effect_kind_distinctly() -> None:
 
     assert len(frames) == len(EffectKind)
     assert plain_frame not in frames
+
+
+def test_renderer_draws_the_boss_sprite_and_boss_bar() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(session.snapshot, spawn_warnings=(), spawn_queue=())
+
+    renderer.draw(base)
+    plain_frame = frame_bytes(surface)
+
+    boss = EnemySnapshot(
+        enemy_id=77,
+        kind=EnemyKind.BOSS,
+        position=Vec2(640.0, 430.0),
+        radius=30.0,
+        health=300,
+        max_health=400,
+        boss_wave=4,
+    )
+    renderer.draw(replace(base, boss=boss, boss_pending=False))
+
+    assert frame_bytes(surface) != plain_frame

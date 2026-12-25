@@ -188,6 +188,7 @@ class EnemySnapshot:
     recovery_ticks_remaining: int = 0
     target_kind: EnemyTargetKind | None = None
     fuse_ticks_remaining: int = 0
+    boss_wave: int = 0
 
     @property
     def target(self) -> EnemyTargetKind | None:
@@ -241,6 +242,8 @@ class GameSnapshot:
     wave: int = 0
     wave_count: int = WAVE_COUNT
     enemies: tuple[EnemySnapshot, ...] = ()
+    boss: EnemySnapshot | None = None
+    boss_pending: bool = False
     projectiles: tuple[ProjectileSnapshot, ...] = ()
     spawn_warnings: tuple[SpawnWarning, ...] = ()
     spawn_queue: tuple[EnemyKind, ...] = ()
