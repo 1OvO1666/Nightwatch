@@ -5,6 +5,8 @@ import pygame
 from nightwatch.core import (
     CatalogueFailure,
     CatalogueFeedback,
+    EffectKind,
+    EffectSnapshot,
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
@@ -31,6 +33,8 @@ from nightwatch.render import (
     WINDOW_SIZE,
     Renderer,
     SettingsView,
+    HEALTH_BAR_GOOD,
+    HEALTH_BAR_LOW,
     _catalogue_failure_text,
 )
 
@@ -55,6 +59,10 @@ def test_title_copy_names_the_game_and_lists_the_complete_controls() -> None:
         "P",
         "Esc",
         "M",
+        "Q / U",
+        "1 2 3 / 7 8 9",
+        "F5 / F9",
+        "F11 / O",
     }
     assert "开始" in controls["Enter"]
     assert "工程师" in controls["Enter"]
@@ -78,6 +86,10 @@ def test_title_copy_names_the_game_and_lists_the_complete_controls() -> None:
     assert "目录" in controls["方向键"]
     assert "关闭" in controls["E"]
     assert "关闭" in controls["Esc"]
+    assert "大招" in controls["Q / U"]
+    assert "武器" in controls["1 2 3 / 7 8 9"]
+    assert "存档" in controls["F5 / F9"]
+    assert "全屏" in controls["F11 / O"]
 
     pause_controls = {hint.keys: hint.action for hint in PAUSE_CONTROLS}
     assert set(pause_controls) == set(controls)
@@ -721,3 +733,50 @@ def test_renderer_distinguishes_shield_states_guidance_and_defeat_reasons() -> N
     renderer.draw(single_down)
     assert frame_bytes(surface) != generator_defeat_frame
     assert frame_bytes(surface) != both_downed_frame
+
+
+def test_renderer_draws_a_colour_health_bar_below_each_player() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(session.snapshot, spawn_warnings=(), spawn_queue=())
+
+    renderer.draw(base)
+    guard_pixel = tuple(surface.get_at((453, 548)))
+    engineer_pixel = tuple(surface.get_at((800, 546)))
+    assert guard_pixel[:3] == HEALTH_BAR_GOOD
+    assert engineer_pixel[:3] == HEALTH_BAR_GOOD
+
+    hurt_guard = replace(
+        base, guard=replace(base.guard, health=30)
+    )
+    renderer.draw(hurt_guard)
+    assert tuple(surface.get_at((453, 548)))[:3] == HEALTH_BAR_LOW
+    assert tuple(surface.get_at((800, 546)))[:3] == HEALTH_BAR_GOOD
+
+
+def test_renderer_draws_every_effect_kind_distinctly() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(session.snapshot, spawn_warnings=(), spawn_queue=())
+
+    renderer.draw(base)
+    plain_frame = frame_bytes(surface)
+
+    frames = set()
+    for kind in EffectKind:
+        effect = EffectSnapshot(
+            kind=kind,
+            position=Vec2(640.0, 360.0),
+            radius=110.0,
+            remaining_ticks=16,
+            max_ticks=24,
+        )
+        renderer.draw(replace(base, effects=(effect,)))
+        frames.add(frame_bytes(surface))
+
+    assert len(frames) == len(EffectKind)
+    assert plain_frame not in frames

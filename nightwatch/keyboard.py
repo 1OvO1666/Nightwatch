@@ -35,6 +35,10 @@ class _PendingEdges:
     mute: bool = False
     menu_previous: bool = False
     menu_next: bool = False
+    guard_ultimate: bool = False
+    engineer_ultimate: bool = False
+    guard_weapon: int | None = None
+    engineer_weapon: int | None = None
 
 
 _FALSE_EDGES = _PendingEdges()
@@ -77,6 +81,14 @@ class KeyboardInput:
             pending.engineer_interact_pressed = True
         elif key == pygame.K_r:
             pending.engineer_place_turret = True
+        elif key == pygame.K_q:
+            pending.guard_ultimate = True
+        elif key == pygame.K_u:
+            pending.engineer_ultimate = True
+        elif pygame.K_1 <= key <= pygame.K_3:
+            pending.guard_weapon = key - pygame.K_1
+        elif pygame.K_7 <= key <= pygame.K_9:
+            pending.engineer_weapon = key - pygame.K_7
         elif key in (pygame.K_w, pygame.K_UP):
             pending.menu_previous = True
         elif key in (pygame.K_s, pygame.K_DOWN):
@@ -114,6 +126,8 @@ class KeyboardInput:
                 interact_held=interact_held,
                 interact_pressed=edges.guard_interact_pressed,
                 interact_released=edges.guard_interact_released,
+                ultimate_pressed=edges.guard_ultimate,
+                weapon_select=edges.guard_weapon,
             ),
             engineer=PlayerInput(
                 move=Vec2(float(engineer_x), float(engineer_y)),
@@ -123,6 +137,8 @@ class KeyboardInput:
                 interact_pressed=edges.engineer_interact_pressed,
                 interact_released=edges.engineer_interact_released,
                 place_turret_pressed=edges.engineer_place_turret,
+                ultimate_pressed=edges.engineer_ultimate,
+                weapon_select=edges.engineer_weapon,
             ),
             confirm_pressed=edges.confirm,
             cancel_pressed=edges.cancel,

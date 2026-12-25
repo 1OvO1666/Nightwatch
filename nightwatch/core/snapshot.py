@@ -10,6 +10,7 @@ from .data import (
     EnemyKind,
     UpgradeKind,
     WAVE_COUNT,
+    WeaponKind,
 )
 from .geometry import Vec2
 
@@ -80,6 +81,7 @@ class SlashEffectSnapshot:
     position: Vec2
     facing: Vec2
     remaining_ticks: int
+    weapon: WeaponKind = WeaponKind.SWORD
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +92,28 @@ class TurretShotSnapshot:
     position: Vec2
     target_position: Vec2
     remaining_ticks: int
+
+
+class EffectKind(Enum):
+    HIT = "hit"
+    DEATH = "death"
+    BLAST = "blast"
+    BLOCK = "block"
+    REVIVE = "revive"
+    ULTIMATE_GUARD = "ultimate_guard"
+    ULTIMATE_ENGINEER = "ultimate_engineer"
+    BOSS_SLAM = "boss_slam"
+
+
+@dataclass(frozen=True, slots=True)
+class EffectSnapshot:
+    """A short-lived combat flourish drawn on top of the field."""
+
+    kind: EffectKind
+    position: Vec2
+    radius: float
+    remaining_ticks: int
+    max_ticks: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +134,8 @@ class PlayerSnapshot:
     revive_progress_ticks: int = 0
     invulnerable_ticks: int = 0
     repair_channel: RepairChannelSnapshot | None = None
+    weapon: WeaponKind = WeaponKind.SWORD
+    ultimate_cooldown_ticks: int = 0
 
 
 class EnemyMode(Enum):
@@ -192,6 +218,8 @@ class ProjectileSnapshot:
     position: Vec2
     direction: Vec2
     remaining_distance: float
+    damage: float = 14.0
+    speed: float = 760.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +237,7 @@ class GameSnapshot:
     placement_feedback: PlacementFeedback | None = None
     slash_effect: SlashEffectSnapshot | None = None
     turret_shots: tuple[TurretShotSnapshot, ...] = ()
+    effects: tuple[EffectSnapshot, ...] = ()
     wave: int = 0
     wave_count: int = WAVE_COUNT
     enemies: tuple[EnemySnapshot, ...] = ()

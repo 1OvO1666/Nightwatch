@@ -150,3 +150,37 @@ def test_escape_is_also_a_pause_edge_only_when_the_setting_is_on() -> None:
     frame = keyboard.consume_frame(held())
     assert frame.cancel_pressed is True
     assert frame.pause_pressed is False
+
+
+def test_number_keys_select_weapons_and_q_u_map_to_ultimate_edges() -> None:
+    for key, expected in (
+        (pygame.K_1, 0),
+        (pygame.K_2, 1),
+        (pygame.K_3, 2),
+    ):
+        keyboard = KeyboardInput()
+        press(keyboard, key)
+        frame = keyboard.consume_frame(held())
+        assert frame.guard.weapon_select == expected
+        assert frame.engineer.weapon_select is None
+
+    for key, expected in (
+        (pygame.K_7, 0),
+        (pygame.K_8, 1),
+        (pygame.K_9, 2),
+    ):
+        keyboard = KeyboardInput()
+        press(keyboard, key)
+        frame = keyboard.consume_frame(held())
+        assert frame.engineer.weapon_select == expected
+        assert frame.guard.weapon_select is None
+
+    keyboard = KeyboardInput()
+    press(keyboard, pygame.K_q, pygame.K_u)
+    frame = keyboard.consume_frame(held())
+    assert frame.guard.ultimate_pressed is True
+    assert frame.engineer.ultimate_pressed is True
+
+    following = keyboard.consume_frame(held())
+    assert following.guard.ultimate_pressed is False
+    assert following.engineer.ultimate_pressed is False

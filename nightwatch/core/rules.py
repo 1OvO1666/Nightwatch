@@ -31,7 +31,13 @@ from .data import (
     CRAWLER_SPAWN_INTERVAL_TICKS,
     CRAWLER_SPEED,
     CRAWLER_WARNING_TICKS,
+    DEFAULT_ENGINEER_WEAPON,
+    DEFAULT_GUARD_WEAPON,
     ENGINEER_ATTACK_COOLDOWN_TICKS,
+    ENGINEER_ULTIMATE_COOLDOWN_TICKS,
+    ENGINEER_ULTIMATE_DAMAGE,
+    ENGINEER_ULTIMATE_RADIUS,
+    ENGINEER_WEAPON_KINDS,
     ENGINEER_MAX_HEALTH,
     ENGINEER_PROJECTILE_DAMAGE,
     ENGINEER_PROJECTILE_SPEED,
@@ -56,6 +62,10 @@ from .data import (
     GUARD_SHIELD_DURATION_TICKS,
     GUARD_SHIELD_SPEED_MULTIPLIER,
     GUARD_SLASH_EFFECT_TICKS,
+    GUARD_ULTIMATE_COOLDOWN_TICKS,
+    GUARD_ULTIMATE_DAMAGE,
+    GUARD_ULTIMATE_RADIUS,
+    GUARD_WEAPON_KINDS,
     INITIAL_FACING,
     REVIVE_INVULNERABLE_TICKS,
     REVIVE_HEALTH_FRACTION,
@@ -76,15 +86,19 @@ from .data import (
     UpgradeKind,
     UpgradeOwner,
     WAVE_COUNT,
+    WEAPONS_BY_KIND,
     bloater_spawn_point,
     charger_spawn_point,
     crawler_spawn_point,
     engineer_projectile_range,
+    engineer_weapon_range,
     generator_max_health,
     generator_regen_per_tick,
     guard_attack_cooldown_ticks,
     guard_shield_duration_ticks,
     guard_slash_damage,
+    guard_weapon_cooldown_ticks,
+    guard_weapon_damage,
     repair_hp_per_tick,
     scrap_reward,
     turret_cap,
@@ -95,10 +109,12 @@ from .events import (
     CatalogueClosed,
     CatalogueOpened,
     EnemyDefeated,
+    EngineerUltimateUsed,
     GameEvent,
     GameLost,
     GameWon,
     GeneratorDamaged,
+    GuardUltimateUsed,
     GuardSlashed,
     IntermissionStarted,
     PlayerDamaged,
@@ -125,6 +141,8 @@ from .input import InputFrame, PlayerInput
 from .snapshot import (
     CatalogueFailure,
     CatalogueFeedback,
+    EffectKind,
+    EffectSnapshot,
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
@@ -224,6 +242,7 @@ def _advance_player(
     attack_cooldown = max(0, player.attack_cooldown_ticks - 1)
     shield_cooldown = max(0, player.shield_cooldown_ticks - 1)
     invulnerable = max(0, player.invulnerable_ticks - 1)
+    ultimate_cooldown = max(0, player.ultimate_cooldown_ticks - 1)
 
     if player.downed:
         return replace(
@@ -231,6 +250,7 @@ def _advance_player(
             attack_cooldown_ticks=attack_cooldown,
             shield_cooldown_ticks=shield_cooldown,
             invulnerable_ticks=invulnerable,
+            ultimate_cooldown_ticks=ultimate_cooldown,
             downed_remaining_ticks=max(0, player.downed_remaining_ticks - 1),
             shield_active=False,
             shield_remaining_ticks=0,
@@ -272,6 +292,7 @@ def _advance_player(
         shield_remaining_ticks=shield_remaining,
         shield_cooldown_ticks=shield_cooldown,
         invulnerable_ticks=invulnerable,
+        ultimate_cooldown_ticks=ultimate_cooldown,
     )
 
 
@@ -311,6 +332,7 @@ def _advance_world(
     events: list[GameEvent] = []
     snapshot = _tick_slash_effect(snapshot)
     snapshot = _tick_turret_shots(snapshot)
+    snapshot = _tick_effects(snapshot)
     snapshot = _tick_catalogue_feedback(snapshot)
 
     if snapshot.catalogue_open:
@@ -356,6 +378,8 @@ def _advance_world_tick(
         guard=guard,
         engineer=engineer,
     )
+    snapshot = _select_weapons(snapshot, frame)
+    snapshot = _advance_ultimates(snapshot, frame, events)
     snapshot = _regenerate_generator(snapshot)
     snapshot = _advance_wave_spawns(snapshot)
     snapshot = _advance_placement(snapshot, frame, anchored_roles, events)
@@ -488,6 +512,133 @@ def _tick_turret_shots(snapshot: GameSnapshot) -> GameSnapshot:
         if remaining > 0:
             shots.append(replace(shot, remaining_ticks=remaining))
     return replace(snapshot, turret_shots=tuple(shots))
+
+
+def _tick_effects(snapshot: GameSnapshot) -> GameSnapshot:
+    if not snapshot.effects:
+        return snapshot
+    effects: list[EffectSnapshot] = []
+    for effect in snapshot.effects:
+        remaining = effect.remaining_ticks - 1
+        if remaining > 0:
+            effects.append(replace(effect, remaining_ticks=remaining))
+    return replace(snapshot, effects=tuple(effects))
+
+
+def _spawn_effect(
+    snapshot: GameSnapshot,
+    kind: EffectKind,
+    position: Vec2,
+    radius: float,
+    ticks: int,
+) -> GameSnapshot:
+    effect = EffectSnapshot(
+        kind=kind,
+        position=position,
+        radius=radius,
+        remaining_ticks=ticks,
+        max_ticks=ticks,
+    )
+    return replace(snapshot, effects=snapshot.effects + (effect,))
+
+
+def _select_weapons(snapshot: GameSnapshot, frame: InputFrame) -> GameSnapshot:
+    guard = snapshot.guard
+    engineer = snapshot.engineer
+    guard_choice = frame.guard.weapon_select
+    if guard_choice is not None and 0 <= guard_choice < len(GUARD_WEAPON_KINDS):
+        guard = replace(guard, weapon=GUARD_WEAPON_KINDS[guard_choice])
+    engineer_choice = frame.engineer.weapon_select
+    if engineer_choice is not None and 0 <= engineer_choice < len(
+        ENGINEER_WEAPON_KINDS
+    ):
+        engineer = replace(
+            engineer, weapon=ENGINEER_WEAPON_KINDS[engineer_choice]
+        )
+    return replace(snapshot, guard=guard, engineer=engineer)
+
+
+def _damage_enemies_in_radius(
+    snapshot: GameSnapshot,
+    center: Vec2,
+    radius: float,
+    damage: float,
+    events: list[GameEvent],
+) -> GameSnapshot:
+    enemies: list[EnemySnapshot] = []
+    scrap = snapshot.scrap
+    for enemy in snapshot.enemies:
+        if (enemy.position - center).length() <= radius:
+            damaged, reward = _hit_enemy(enemy, damage, events)
+            scrap += reward
+            if damaged is not None:
+                enemies.append(damaged)
+        else:
+            enemies.append(enemy)
+    return replace(snapshot, enemies=tuple(enemies), scrap=scrap)
+
+
+def _advance_ultimates(
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    events: list[GameEvent],
+) -> GameSnapshot:
+    guard = snapshot.guard
+    if (
+        frame.guard.ultimate_pressed
+        and guard.ultimate_cooldown_ticks == 0
+        and not guard.downed
+    ):
+        center = guard.position
+        snapshot = _damage_enemies_in_radius(
+            snapshot,
+            center,
+            GUARD_ULTIMATE_RADIUS,
+            GUARD_ULTIMATE_DAMAGE,
+            events,
+        )
+        guard = replace(
+            snapshot.guard,
+            ultimate_cooldown_ticks=GUARD_ULTIMATE_COOLDOWN_TICKS,
+        )
+        snapshot = replace(snapshot, guard=guard)
+        snapshot = _spawn_effect(
+            snapshot,
+            EffectKind.ULTIMATE_GUARD,
+            center,
+            GUARD_ULTIMATE_RADIUS,
+            22,
+        )
+        events.append(GuardUltimateUsed(center))
+
+    engineer = snapshot.engineer
+    if (
+        frame.engineer.ultimate_pressed
+        and engineer.ultimate_cooldown_ticks == 0
+        and not engineer.downed
+    ):
+        center = engineer.position
+        snapshot = _damage_enemies_in_radius(
+            snapshot,
+            center,
+            ENGINEER_ULTIMATE_RADIUS,
+            ENGINEER_ULTIMATE_DAMAGE,
+            events,
+        )
+        engineer = replace(
+            snapshot.engineer,
+            ultimate_cooldown_ticks=ENGINEER_ULTIMATE_COOLDOWN_TICKS,
+        )
+        snapshot = replace(snapshot, engineer=engineer)
+        snapshot = _spawn_effect(
+            snapshot,
+            EffectKind.ULTIMATE_ENGINEER,
+            center,
+            ENGINEER_ULTIMATE_RADIUS,
+            24,
+        )
+        events.append(EngineerUltimateUsed(center))
+    return snapshot
 
 
 def _turret_position_is_legal(
@@ -1059,6 +1210,7 @@ def _advance_intermission_world(
 ) -> GameSnapshot:
     snapshot = _tick_slash_effect(snapshot)
     snapshot = _tick_turret_shots(snapshot)
+    snapshot = _tick_effects(snapshot)
     guard, engineer = _advance_players(snapshot, frame, anchored_roles)
     snapshot = replace(
         snapshot,
@@ -1066,6 +1218,7 @@ def _advance_intermission_world(
         guard=guard,
         engineer=engineer,
     )
+    snapshot = _select_weapons(snapshot, frame)
     snapshot = _regenerate_generator(snapshot)
     snapshot = _advance_placement(snapshot, frame, anchored_roles, events)
     snapshot = _advance_turrets(snapshot, events)
@@ -1319,10 +1472,12 @@ def _guard_attack(
     ):
         return snapshot, []
 
+    weapon = WEAPONS_BY_KIND[guard.weapon]
     guard = replace(
         guard,
-        attack_cooldown_ticks=guard_attack_cooldown_ticks(
-            snapshot.upgrade_level(UpgradeKind.GUARD_ATTACK_SPEED)
+        attack_cooldown_ticks=guard_weapon_cooldown_ticks(
+            weapon,
+            snapshot.upgrade_level(UpgradeKind.GUARD_ATTACK_SPEED),
         ),
     )
     events: list[GameEvent] = [GuardSlashed(guard.position, guard.facing)]
@@ -1333,42 +1488,45 @@ def _guard_attack(
             position=guard.position,
             facing=facing,
             remaining_ticks=GUARD_SLASH_EFFECT_TICKS,
+            weapon=weapon.kind,
         ),
     )
-    minimum_dot = math.cos(math.radians(GUARD_ATTACK_HALF_ANGLE_DEGREES))
+    minimum_dot = math.cos(math.radians(weapon.half_angle_degrees))
     target_ids: set[int] = set()
-    slash_damage = guard_slash_damage(
-        snapshot.upgrade_level(UpgradeKind.GUARD_DAMAGE)
+    slash_damage = guard_weapon_damage(
+        weapon, snapshot.upgrade_level(UpgradeKind.GUARD_DAMAGE)
     )
 
     for enemy in snapshot.enemies:
         offset = enemy.position - guard.position
         distance = offset.length()
-        if distance > GUARD_ATTACK_RANGE:
+        if distance > weapon.reach:
             continue
         if distance == 0.0 or facing.dot(offset.normalized()) >= minimum_dot - 1e-9:
             target_ids.add(enemy.enemy_id)
 
     enemies: list[EnemySnapshot] = []
     defeated = 0
+    hit_positions: list[Vec2] = []
     for enemy in snapshot.enemies:
         if enemy.enemy_id not in target_ids:
             enemies.append(enemy)
             continue
+        hit_positions.append(enemy.position)
         damaged, reward = _hit_enemy(enemy, slash_damage, events)
         defeated += reward
         if damaged is not None:
             enemies.append(damaged)
 
-    return (
-        replace(
-            snapshot,
-            guard=guard,
-            enemies=tuple(enemies),
-            scrap=snapshot.scrap + defeated,
-        ),
-        events,
+    snapshot = replace(
+        snapshot,
+        guard=guard,
+        enemies=tuple(enemies),
+        scrap=snapshot.scrap + defeated,
     )
+    for position in hit_positions:
+        snapshot = _spawn_effect(snapshot, EffectKind.HIT, position, 30.0, 10)
+    return snapshot, events
 
 
 def _engineer_attack(
@@ -1382,26 +1540,48 @@ def _engineer_attack(
     ):
         return snapshot, []
 
+    weapon = WEAPONS_BY_KIND[engineer.weapon]
     engineer = replace(
-        engineer,
-        attack_cooldown_ticks=ENGINEER_ATTACK_COOLDOWN_TICKS,
+        engineer, attack_cooldown_ticks=math.ceil(weapon.cooldown_ticks)
     )
     direction = engineer.facing.normalized()
-    projectile = ProjectileSnapshot(
-        projectile_id=snapshot.next_projectile_id,
-        position=engineer.position,
-        direction=direction,
-        remaining_distance=engineer_projectile_range(
-            snapshot.upgrade_level(UpgradeKind.PULSE_RANGE)
-        ),
+    if direction.length() == 0.0:
+        direction = Vec2(0.0, 1.0)
+    reach = engineer_weapon_range(
+        weapon, snapshot.upgrade_level(UpgradeKind.PULSE_RANGE)
     )
+    base_angle = math.atan2(direction.y, direction.x)
+    spread = math.radians(weapon.spread_degrees)
+    projectiles: list[ProjectileSnapshot] = []
+    next_id = snapshot.next_projectile_id
+    for index in range(weapon.projectiles):
+        if weapon.projectiles == 1:
+            offset = 0.0
+        else:
+            offset = -spread / 2 + spread * index / (weapon.projectiles - 1)
+        if weapon.projectiles == 1:
+            projectile_direction = direction
+        else:
+            angle = base_angle + offset
+            projectile_direction = Vec2(math.cos(angle), math.sin(angle))
+        projectiles.append(
+            ProjectileSnapshot(
+                projectile_id=next_id,
+                position=engineer.position,
+                direction=projectile_direction,
+                remaining_distance=reach,
+                damage=weapon.damage,
+                speed=weapon.projectile_speed,
+            )
+        )
+        next_id += 1
     events: list[GameEvent] = [PulseFired(engineer.position, direction)]
     return (
         replace(
             snapshot,
             engineer=engineer,
-            projectiles=snapshot.projectiles + (projectile,),
-            next_projectile_id=snapshot.next_projectile_id + 1,
+            projectiles=snapshot.projectiles + tuple(projectiles),
+            next_projectile_id=next_id,
         ),
         events,
     )
@@ -1414,10 +1594,11 @@ def _advance_projectiles(
     scrap = snapshot.scrap
     events: list[GameEvent] = []
     remaining_projectiles: list[ProjectileSnapshot] = []
-    step_distance = ENGINEER_PROJECTILE_SPEED * FIXED_DT
 
     for projectile in snapshot.projectiles:
-        travel = min(step_distance, projectile.remaining_distance)
+        travel = min(
+            projectile.speed * FIXED_DT, projectile.remaining_distance
+        )
         if travel <= 0.0:
             continue
         end = projectile.position + projectile.direction * travel
@@ -1452,7 +1633,7 @@ def _advance_projectiles(
         )
         events.append(PulseHit(hit_position))
         damaged, reward = _hit_enemy(
-            enemy, ENGINEER_PROJECTILE_DAMAGE, events
+            enemy, projectile.damage, events
         )
         scrap += reward
         if damaged is None:
@@ -2096,6 +2277,7 @@ def initial_snapshot(phase: Phase = Phase.TITLE) -> GameSnapshot:
             radius=GUARD_RADIUS,
             health=GUARD_MAX_HEALTH,
             max_health=GUARD_MAX_HEALTH,
+            weapon=DEFAULT_GUARD_WEAPON,
         ),
         engineer=PlayerSnapshot(
             role=Role.ENGINEER,
@@ -2104,6 +2286,7 @@ def initial_snapshot(phase: Phase = Phase.TITLE) -> GameSnapshot:
             radius=ENGINEER_RADIUS,
             health=ENGINEER_MAX_HEALTH,
             max_health=ENGINEER_MAX_HEALTH,
+            weapon=DEFAULT_ENGINEER_WEAPON,
         ),
         generator=GeneratorSnapshot(
             position=GENERATOR_POSITION,

@@ -3,6 +3,7 @@ from .events import (
     CatalogueClosed,
     CatalogueOpened,
     EnemyDefeated,
+    EngineerUltimateUsed,
     GameEvent,
     GameLost,
     GamePaused,
@@ -10,6 +11,7 @@ from .events import (
     GameStarted,
     GameWon,
     GeneratorDamaged,
+    GuardUltimateUsed,
     GuardSlashed,
     IntermissionStarted,
     PlayerReadyToggled,
@@ -41,6 +43,7 @@ from .data import (
     UpgradeDefinition,
     UpgradeKind,
     UpgradeOwner,
+    WeaponKind,
 )
 from .geometry import Vec2
 from .input import InputFrame, PlayerInput
@@ -48,6 +51,8 @@ from .session import GameSession, StepResult
 from .snapshot import (
     CatalogueFailure,
     CatalogueFeedback,
+    EffectKind,
+    EffectSnapshot,
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
@@ -78,11 +83,14 @@ __all__ = [
     "CatalogueFailure",
     "CatalogueFeedback",
     "CatalogueOpened",
+    "EffectKind",
+    "EffectSnapshot",
     "EnemyKind",
     "EnemyMode",
     "EnemySnapshot",
     "EnemyTargetKind",
     "EnemyDefeated",
+    "EngineerUltimateUsed",
     "GameEvent",
     "GameLost",
     "GamePaused",
@@ -93,6 +101,7 @@ __all__ = [
     "GameWon",
     "GeneratorDamaged",
     "GeneratorSnapshot",
+    "GuardUltimateUsed",
     "GuardSlashed",
     "IntermissionStarted",
     "InputFrame",
@@ -133,5 +142,6 @@ __all__ = [
     "UpgradePurchaseRejected",
     "UpgradePurchased",
     "Vec2",
+    "WeaponKind",
     "WaveStarted",
 ]

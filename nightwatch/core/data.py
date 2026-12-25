@@ -218,6 +218,94 @@ UPGRADE_KINDS = tuple(definition.kind for definition in UPGRADES)
 UPGRADE_INDEX = {kind: index for index, kind in enumerate(UPGRADE_KINDS)}
 UPGRADES_BY_KIND = {definition.kind: definition for definition in UPGRADES}
 
+
+class WeaponKind(Enum):
+    SWORD = "sword"
+    AXE = "axe"
+    SPEAR = "spear"
+    PULSE = "pulse"
+    SCATTER = "scatter"
+    CANNON = "cannon"
+
+
+GUARD_WEAPON_KINDS = (WeaponKind.SWORD, WeaponKind.AXE, WeaponKind.SPEAR)
+ENGINEER_WEAPON_KINDS = (WeaponKind.PULSE, WeaponKind.SCATTER, WeaponKind.CANNON)
+DEFAULT_GUARD_WEAPON = WeaponKind.SWORD
+DEFAULT_ENGINEER_WEAPON = WeaponKind.PULSE
+
+
+@dataclass(frozen=True, slots=True)
+class WeaponDefinition:
+    """The numbers behind one weapon type."""
+
+    kind: WeaponKind
+    name: str
+    damage: float
+    cooldown_ticks: float
+    reach: float
+    half_angle_degrees: float = 0.0
+    projectiles: int = 1
+    projectile_speed: float = 0.0
+    spread_degrees: float = 0.0
+
+
+WEAPONS: tuple[WeaponDefinition, ...] = (
+    # 0.46 s, matching the original guard cadence before rounding to ticks.
+    WeaponDefinition(WeaponKind.SWORD, "长剑", 34.0, 27.6, 92.0, 55.0),
+    WeaponDefinition(WeaponKind.AXE, "战斧", 62.0, 44, 88.0, 78.0),
+    WeaponDefinition(WeaponKind.SPEAR, "长枪", 25.0, 22, 150.0, 24.0),
+    WeaponDefinition(
+        WeaponKind.PULSE,
+        "脉冲枪",
+        14.0,
+        22,
+        520.0,
+        projectile_speed=760.0,
+    ),
+    WeaponDefinition(
+        WeaponKind.SCATTER,
+        "霰弹枪",
+        8.0,
+        36,
+        240.0,
+        projectiles=5,
+        projectile_speed=720.0,
+        spread_degrees=30.0,
+    ),
+    WeaponDefinition(
+        WeaponKind.CANNON,
+        "重炮",
+        44.0,
+        50,
+        680.0,
+        projectile_speed=560.0,
+    ),
+)
+WEAPONS_BY_KIND = {definition.kind: definition for definition in WEAPONS}
+
+GUARD_ULTIMATE_COOLDOWN_TICKS = 1200
+GUARD_ULTIMATE_DAMAGE = 120.0
+GUARD_ULTIMATE_RADIUS = 170.0
+ENGINEER_ULTIMATE_COOLDOWN_TICKS = 1440
+ENGINEER_ULTIMATE_DAMAGE = 85.0
+ENGINEER_ULTIMATE_RADIUS = 310.0
+
+
+def guard_weapon_damage(weapon: WeaponDefinition, level: int) -> float:
+    """Basic attack damage of one guard weapon at a damage-upgrade level."""
+    return weapon.damage * (1.0 + GUARD_SLASH_DAMAGE_BONUS * level)
+
+
+def guard_weapon_cooldown_ticks(weapon: WeaponDefinition, level: int) -> int:
+    """Attack cooldown of one guard weapon at an attack-speed level."""
+    return math.ceil(weapon.cooldown_ticks * (GUARD_ATTACK_COOLDOWN_FACTOR**level))
+
+
+def engineer_weapon_range(weapon: WeaponDefinition, level: int) -> float:
+    """Maximum projectile travel of one engineer weapon at a range level."""
+    return weapon.reach + ENGINEER_PROJECTILE_RANGE_BONUS * level
+
+
 _SPAWN_MARGIN = 28.0
 _WAVE_SPAWN_STRIDE = 3
 _CHARGER_WAVE_SPAWN_STRIDE = 3

@@ -17,6 +17,8 @@ class PlayerInput:
     interact_pressed: bool = False
     interact_released: bool = False
     place_turret_pressed: bool = False
+    ultimate_pressed: bool = False
+    weapon_select: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -13,6 +13,8 @@ import pygame
 
 from .core import (
     CatalogueFailure,
+    EffectKind,
+    EffectSnapshot,
     EnemyKind,
     EnemyMode,
     EnemySnapshot,
@@ -33,6 +35,7 @@ from .core import (
     TurretSnapshot,
     UpgradeKind,
     UpgradeOwner,
+    WeaponKind,
     Vec2,
 )
 from .core.data import (
@@ -51,6 +54,7 @@ from .core.data import (
     UPGRADES_BY_KIND,
     UPGRADE_MAX_LEVEL,
     REVIVE_TICKS,
+    WEAPONS_BY_KIND,
     guard_shield_duration_ticks,
 )
 
@@ -87,9 +91,13 @@ TITLE_CONTROLS = (
     ControlHint("Shift", "守卫举盾（正面格挡）"),
     ControlHint("E", "短按开升级目录 · 按住救援 / 修理 · 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
+    ControlHint("Q / U", "守卫大招 / 工程师大招（冷却就绪后）"),
+    ControlHint("1 2 3 / 7 8 9", "切换守卫 / 工程师武器"),
     ControlHint("P", "暂停 / 继续"),
-    ControlHint("Esc", "暂停或结算返回标题 · 目录中关闭"),
+    ControlHint("Esc", "暂停（可在设置关闭）· 暂停或结算返回标题 · 目录中关闭"),
     ControlHint("M", "静音 / 取消静音（标题与暂停）"),
+    ControlHint("F5 / F9", "快速存档 / 读档"),
+    ControlHint("F11 / O", "全屏切换 / 设置（标题或暂停）"),
 )
 
 PAUSE_CONTROLS = (
@@ -103,6 +111,10 @@ PAUSE_CONTROLS = (
     ControlHint("Shift", "守卫举盾（正面格挡）"),
     ControlHint("E", "短按开升级目录 · 按住救援 / 修理 · 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
+    ControlHint("Q / U", "守卫大招 / 工程师大招（冷却就绪后）"),
+    ControlHint("1 2 3 / 7 8 9", "切换守卫 / 工程师武器"),
+    ControlHint("F5 / F9", "快速存档 / 读档"),
+    ControlHint("F11 / O", "全屏切换 / 设置"),
 )
 
 RESULT_CONTROLS = (
@@ -170,6 +182,19 @@ PROJECTILE_CORE = (255, 248, 210)
 SLASH_FILL = (92, 196, 255)
 SLASH_EDGE = (244, 252, 255)
 SLASH_TRAIL = (120, 206, 255)
+AXE_FILL = (255, 162, 88)
+AXE_EDGE = (255, 240, 206)
+AXE_TRAIL = (255, 128, 64)
+SPEAR_FILL = (120, 255, 222)
+SPEAR_EDGE = (236, 255, 248)
+SPEAR_TRAIL = (74, 226, 192)
+HEALTH_BAR_GOOD = (120, 230, 170)
+HEALTH_BAR_WARN = (255, 196, 96)
+HEALTH_BAR_LOW = (255, 112, 112)
+ULTIMATE_GUARD_FILL = (255, 214, 120)
+ULTIMATE_GUARD_EDGE = (255, 250, 224)
+ULTIMATE_ENGINEER_FILL = (255, 170, 90)
+ULTIMATE_ENGINEER_EDGE = (255, 246, 210)
 READY_COLOUR = (132, 228, 170)
 NOT_READY_COLOUR = (180, 193, 214)
 DEFEAT_COLOUR = (255, 128, 128)
@@ -501,13 +526,14 @@ class Renderer:
         self._draw_mute_status((1018.0, 248.0))
         self._draw_control_rows(
             TITLE_CONTROLS,
-            start_y=282.0,
-            row_height=36.0,
+            start_y=280.0,
+            row_height=29.0,
             key_right=436.0,
             text_left=466.0,
-            action_size=20,
+            key_size=17,
+            action_size=18,
         )
-        self._text(TITLE_TAGLINE, 18, MUTED_TEXT, (640.0, 662.0))
+        self._text(TITLE_TAGLINE, 16, MUTED_TEXT, (640.0, 681.0))
 
     def _draw_panel(self, rect: pygame.Rect) -> None:
         shadow = pygame.Rect(rect.x + 6, rect.y + 8, rect.width, rect.height)
@@ -589,6 +615,8 @@ class Renderer:
             self._draw_projectile(projectile)
         if snapshot.slash_effect is not None:
             self._draw_slash_effect(snapshot.slash_effect)
+        for effect in snapshot.effects:
+            self._draw_effect(effect)
         for player in snapshot.players:
             self._draw_player(player, shield_max_ticks=shield_max_ticks)
         self._draw_repair_channels(snapshot)
@@ -872,7 +900,30 @@ class Renderer:
                 round(player.radius + 7),
                 width=2,
             )
-        label = "守卫" if player.role is Role.GUARD else "工程师"
+        ratio = (
+            player.health / player.max_health
+            if player.max_health > 0
+            else 0.0
+        )
+        if ratio > 0.5:
+            health_colour = HEALTH_BAR_GOOD
+        elif ratio > 0.25:
+            health_colour = HEALTH_BAR_WARN
+        else:
+            health_colour = HEALTH_BAR_LOW
+        _health_bar(
+            self.surface,
+            player.position.x - player.radius - 10,
+            player.position.y + player.radius + 5,
+            2 * player.radius + 20,
+            6,
+            player.health,
+            player.max_health,
+            health_colour,
+        )
+        role_label = "守卫" if player.role is Role.GUARD else "工程师"
+        weapon_name = WEAPONS_BY_KIND[player.weapon].name
+        label = f"{role_label} · {weapon_name}"
         colour = GUARD_LABEL if player.role is Role.GUARD else ENGINEER_LABEL
         self._text(
             label,
@@ -1003,21 +1054,28 @@ class Renderer:
         """Draw the guard's fading fan, in the direction of the swing."""
         if effect.remaining_ticks <= 0:
             return
+        weapon = WEAPONS_BY_KIND[effect.weapon]
+        if effect.weapon is WeaponKind.AXE:
+            fill, edge, trail = AXE_FILL, AXE_EDGE, AXE_TRAIL
+        elif effect.weapon is WeaponKind.SPEAR:
+            fill, edge, trail = SPEAR_FILL, SPEAR_EDGE, SPEAR_TRAIL
+        else:
+            fill, edge, trail = SLASH_FILL, SLASH_EDGE, SLASH_TRAIL
         life = effect.remaining_ticks / GUARD_SLASH_EFFECT_TICKS
         fx, fy = effect.facing.x, effect.facing.y
         if fx == 0.0 and fy == 0.0:
             fx, fy = 0.0, 1.0
         centre_angle = math.atan2(fy, fx)
-        half_angle = math.radians(GUARD_ATTACK_HALF_ANGLE_DEGREES)
+        half_angle = math.radians(weapon.half_angle_degrees)
 
         # The blade sweeps outwards during the first half of the flash, then
         # the whole fan simply fades away.
         sweep = min(1.0, (1.0 - life) / 0.55)
-        radius = GUARD_ATTACK_RANGE * (0.62 + 0.38 * sweep)
+        radius = weapon.reach * (0.62 + 0.38 * sweep)
         inner = max(24.0, radius - 30.0)
 
         pad = 8
-        half_size = int(math.ceil(GUARD_ATTACK_RANGE)) + pad
+        half_size = int(math.ceil(weapon.reach)) + pad
         overlay = pygame.Surface((half_size * 2, half_size * 2), pygame.SRCALPHA)
         origin = half_size
         steps = 28
@@ -1034,17 +1092,182 @@ class Renderer:
             )
 
         pygame.draw.polygon(
-            overlay, (*SLASH_FILL, round(120 * life)), outer_arc + inner_arc[::-1]
+            overlay, (*fill, round(120 * life)), outer_arc + inner_arc[::-1]
         )
         pygame.draw.lines(
-            overlay, (*SLASH_FILL, round(90 * life)), False, outer_arc, 13
+            overlay, (*fill, round(90 * life)), False, outer_arc, 13
         )
         pygame.draw.lines(
-            overlay, (*SLASH_EDGE, round(255 * life)), False, outer_arc, 5
+            overlay, (*edge, round(255 * life)), False, outer_arc, 5
         )
         pygame.draw.lines(
-            overlay, (*SLASH_TRAIL, round(210 * life)), False, inner_arc, 2
+            overlay, (*trail, round(210 * life)), False, inner_arc, 2
         )
+        self.surface.blit(
+            overlay,
+            (
+                round(effect.position.x) - half_size,
+                round(effect.position.y) - half_size,
+            ),
+        )
+
+    def _draw_effect(self, effect: EffectSnapshot) -> None:
+        """Draw one short-lived combat flourish."""
+        if effect.remaining_ticks <= 0 or effect.max_ticks <= 0:
+            return
+        life = effect.remaining_ticks / effect.max_ticks
+        age = 1.0 - life
+        radius = max(4.0, effect.radius)
+        pad = 12
+        half_size = int(math.ceil(radius)) + pad
+        overlay = pygame.Surface((half_size * 2, half_size * 2), pygame.SRCALPHA)
+        origin = (half_size, half_size)
+        alpha = max(0, round(255 * life))
+
+        def point(angle: float, distance: float) -> tuple[int, int]:
+            return (
+                round(origin[0] + math.cos(angle) * distance),
+                round(origin[1] + math.sin(angle) * distance),
+            )
+
+        if effect.kind is EffectKind.HIT:
+            reach = radius * (0.45 + 0.55 * age)
+            for index in range(8):
+                angle = index * math.tau / 8 + 0.35
+                pygame.draw.line(
+                    overlay,
+                    (255, 246, 206, alpha),
+                    point(angle, reach * 0.42),
+                    point(angle, reach),
+                    3,
+                )
+            pygame.draw.circle(
+                overlay,
+                (255, 250, 226, alpha),
+                origin,
+                max(1, round(reach * 0.22)),
+            )
+        elif effect.kind is EffectKind.DEATH:
+            ring = radius * (0.30 + 0.80 * age)
+            pygame.draw.circle(
+                overlay, (255, 214, 160, alpha), origin, round(ring), width=3
+            )
+            for index in range(12):
+                angle = index * math.tau / 12 + age * 0.8
+                pygame.draw.line(
+                    overlay,
+                    (255, 240, 210, alpha),
+                    point(angle, ring * 0.45),
+                    point(angle, ring),
+                    2,
+                )
+            core = max(1, round(radius * 0.18 * (1.0 - age)))
+            pygame.draw.circle(overlay, (255, 250, 236, alpha), origin, core)
+        elif effect.kind in (EffectKind.BLAST, EffectKind.BOSS_SLAM):
+            if effect.kind is EffectKind.BLAST:
+                colour = (255, 120, 60)
+                edge = (255, 220, 140)
+            else:
+                colour = (230, 74, 96)
+                edge = (255, 190, 170)
+            ring = radius * (0.35 + 0.68 * age)
+            pygame.draw.circle(
+                overlay, (*colour, round(80 * life)), origin, round(ring)
+            )
+            pygame.draw.circle(
+                overlay, (*edge, alpha), origin, round(ring), width=4
+            )
+            pygame.draw.circle(
+                overlay,
+                (*edge, round(alpha * 0.7)),
+                origin,
+                round(ring * 0.55),
+                width=2,
+            )
+        elif effect.kind is EffectKind.BLOCK:
+            arc = radius * (0.55 + 0.45 * age)
+            rect = pygame.Rect(
+                origin[0] - round(arc),
+                origin[1] - round(arc),
+                round(arc) * 2,
+                round(arc) * 2,
+            )
+            pygame.draw.arc(
+                overlay, (168, 232, 255, alpha), rect, -0.9, 0.9, 5
+            )
+            pygame.draw.circle(
+                overlay,
+                (208, 246, 255, round(alpha * 0.8)),
+                origin,
+                round(arc * 0.75),
+                width=2,
+            )
+        elif effect.kind is EffectKind.REVIVE:
+            ring = radius * (0.30 + 0.70 * age)
+            pygame.draw.circle(
+                overlay, (126, 240, 170, alpha), origin, round(ring), width=3
+            )
+            pygame.draw.line(
+                overlay,
+                (206, 255, 220, alpha),
+                point(0, ring * 0.35),
+                point(math.pi, ring * 0.35),
+                4,
+            )
+            pygame.draw.line(
+                overlay,
+                (206, 255, 220, alpha),
+                point(math.pi / 2, ring * 0.35),
+                point(-math.pi / 2, ring * 0.35),
+                4,
+            )
+        elif effect.kind is EffectKind.ULTIMATE_GUARD:
+            for index in range(3):
+                ring = radius * (0.30 + 0.70 * age) * (1.0 - index * 0.16)
+                pygame.draw.circle(
+                    overlay,
+                    (*ULTIMATE_GUARD_FILL, round((180 - index * 40) * life)),
+                    origin,
+                    max(2, round(ring)),
+                    width=max(2, 5 - index),
+                )
+            for index in range(6):
+                angle = index * math.tau / 6 + age * 2.6
+                pygame.draw.line(
+                    overlay,
+                    (*ULTIMATE_GUARD_EDGE, alpha),
+                    point(angle, radius * 0.24),
+                    point(angle + 0.35, radius * (0.5 + 0.5 * age)),
+                    4,
+                )
+        elif effect.kind is EffectKind.ULTIMATE_ENGINEER:
+            for index in range(3):
+                ring = radius * (0.15 + 0.85 * age) * (1.0 - index * 0.20)
+                pygame.draw.circle(
+                    overlay,
+                    (*ULTIMATE_ENGINEER_FILL, round((170 - index * 35) * life)),
+                    origin,
+                    max(2, round(ring)),
+                    width=max(2, 5 - index),
+                )
+            for index in range(10):
+                angle = index * math.tau / 10 + age * 1.4
+                pygame.draw.lines(
+                    overlay,
+                    (*ULTIMATE_ENGINEER_EDGE, alpha),
+                    False,
+                    [
+                        point(angle, radius * 0.25),
+                        point(angle + 0.06, radius * 0.55),
+                        point(angle - 0.04, radius * 0.8),
+                    ],
+                    3,
+                )
+        else:
+            pygame.draw.circle(
+                overlay, (255, 240, 200, alpha), origin, round(radius * age), width=2
+            )
+
         self.surface.blit(
             overlay,
             (
@@ -1546,6 +1769,26 @@ class Renderer:
                 colour = DEFEAT_COLOUR
             x = self._draw_status_chip(text, x, y, colour)
 
+        for role_label, player in (
+            ("守卫", snapshot.guard),
+            ("工程师", snapshot.engineer),
+        ):
+            if player.downed:
+                ultimate_text = f"{role_label}大招：倒地"
+                ultimate_colour = DEFEAT_COLOUR
+            elif player.ultimate_cooldown_ticks == 0:
+                ultimate_text = f"{role_label}大招：就绪"
+                ultimate_colour = ACCENT_GOLD
+            else:
+                ultimate_text = (
+                    f"{role_label}大招："
+                    f"{player.ultimate_cooldown_ticks / FIXED_FPS:.1f} 秒"
+                )
+                ultimate_colour = NOT_READY_COLOUR
+            x = self._draw_status_chip(
+                ultimate_text, x, y, ultimate_colour
+            )
+
     # -- pause -------------------------------------------------------------
 
     def _draw_intermission_overlay(self, snapshot: GameSnapshot) -> None:
@@ -1821,10 +2064,11 @@ class Renderer:
         self._draw_control_rows(
             PAUSE_CONTROLS,
             start_y=222.0,
-            row_height=42.0,
+            row_height=30.0,
             key_right=436.0,
             text_left=466.0,
-            action_size=20,
+            key_size=17,
+            action_size=18,
         )
         self._text(
             "静音只在本次运行内保持，不写入设置文件",

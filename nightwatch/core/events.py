@@ -41,6 +41,20 @@ class GuardSlashed:
 
 
 @dataclass(frozen=True, slots=True)
+class GuardUltimateUsed:
+    """The guard unleashed the spinning ultimate."""
+
+    position: Vec2
+
+
+@dataclass(frozen=True, slots=True)
+class EngineerUltimateUsed:
+    """The engineer unleashed the overload pulse ultimate."""
+
+    position: Vec2
+
+
+@dataclass(frozen=True, slots=True)
 class EnemyDefeated:
     """A monster was killed and its scrap reward was added to the shared pool."""
 
@@ -241,6 +255,8 @@ GameEvent = (
     | GameResumed
     | ReturnedToTitle
     | GuardSlashed
+    | GuardUltimateUsed
+    | EngineerUltimateUsed
     | EnemyDefeated
     | BloaterExploded
     | PulseFired

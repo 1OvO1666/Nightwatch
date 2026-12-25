@@ -21,7 +21,9 @@ from .core import (
     GameStarted,
     GameLost,
     GameWon,
+    GuardUltimateUsed,
     GuardSlashed,
+    EngineerUltimateUsed,
     PlayerDowned,
     PlayerRevived,
     PulseFired,
@@ -47,6 +49,8 @@ SOUND_NAMES = (
 
 _EVENT_SOUNDS: tuple[tuple[type[GameEvent], str], ...] = (
     (GuardSlashed, "slash"),
+    (GuardUltimateUsed, "slash"),
+    (EngineerUltimateUsed, "pulse"),
     (PulseFired, "pulse"),
     (PulseHit, "hit"),
     (BloaterExploded, "explosion"),
