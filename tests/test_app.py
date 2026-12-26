@@ -310,7 +310,7 @@ def test_o_opens_settings_and_space_toggles_the_esc_pause_setting() -> None:
         pygame.quit()
 
 
-def test_escape_in_play_pauses_and_paused_escape_still_returns_to_title() -> None:
+def test_escape_in_play_pauses_and_exit_needs_confirmation() -> None:
     app = GameApp()
     try:
         post_key(pygame.K_RETURN)
@@ -326,7 +326,71 @@ def test_escape_in_play_pauses_and_paused_escape_still_returns_to_title() -> Non
         post_key(pygame.K_ESCAPE)
         app.pump_events()
         app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PAUSED
+        assert app.session.snapshot.exit_confirm_open is True
+        assert app.session.snapshot.exit_confirm_highlight == 0
+
+        post_key(pygame.K_ESCAPE)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PAUSED
+        assert app.session.snapshot.exit_confirm_open is False
+
+        post_key(pygame.K_ESCAPE)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.exit_confirm_open is True
+
+        post_key(pygame.K_s)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.exit_confirm_highlight == 1
+
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
         assert app.session.snapshot.phase is Phase.TITLE
+    finally:
+        pygame.quit()
+
+
+def test_closing_the_window_during_a_run_asks_for_confirmation() -> None:
+    app = GameApp()
+    try:
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+
+        pygame.event.post(pygame.event.Event(pygame.QUIT))
+        app.pump_events()
+        assert app._running is True
+        assert app.quit_confirm_open is True
+        assert app.session.snapshot.phase is Phase.PAUSED
+
+        post_key(pygame.K_ESCAPE)
+        app.pump_events()
+        assert app.quit_confirm_open is False
+        assert app._running is True
+
+        pygame.event.post(pygame.event.Event(pygame.QUIT))
+        app.pump_events()
+        assert app.quit_confirm_open is True
+        post_key(pygame.K_s)
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        assert app._running is False
+    finally:
+        pygame.quit()
+
+
+def test_closing_the_window_on_the_title_screen_quits_immediately() -> None:
+    app = GameApp()
+    try:
+        pygame.event.post(pygame.event.Event(pygame.QUIT))
+        app.pump_events()
+        assert app._running is False
+        assert app.quit_confirm_open is False
     finally:
         pygame.quit()
 

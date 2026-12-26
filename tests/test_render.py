@@ -12,6 +12,9 @@ from nightwatch.core import (
     EnemySnapshot,
     EnemyTargetKind,
     GameSession,
+    HexChoiceSnapshot,
+    HexKind,
+    HexOfferSnapshot,
     InputFrame,
     Phase,
     PlacementFailure,
@@ -31,6 +34,7 @@ from nightwatch.render import (
     PAUSE_CONTROLS,
     TITLE_CONTROLS,
     WINDOW_SIZE,
+    QuitConfirmView,
     Renderer,
     SettingsView,
     HEALTH_BAR_GOOD,
@@ -60,6 +64,7 @@ def test_title_copy_names_the_game_and_lists_the_complete_controls() -> None:
         "Esc",
         "M",
         "Q / U",
+        "击杀 25",
         "1 2 3 / 7 8 9",
         "F5 / F9",
         "F11 / O",
@@ -78,7 +83,8 @@ def test_title_copy_names_the_game_and_lists_the_complete_controls() -> None:
     assert "放置炮塔" in controls["R"]
     assert "工程师" in controls["R"]
     assert "暂停" in controls["P"]
-    assert "标题" in controls["Esc"]
+    assert "退出" in controls["Esc"]
+    assert "海克斯" in controls["击杀 25"]
     assert "静音" in controls["M"]
     assert "目录" in controls["Enter"]
     assert "目录" in controls["W A S D"]
@@ -92,7 +98,7 @@ def test_title_copy_names_the_game_and_lists_the_complete_controls() -> None:
     assert "全屏" in controls["F11 / O"]
 
     pause_controls = {hint.keys: hint.action for hint in PAUSE_CONTROLS}
-    assert set(pause_controls) == set(controls)
+    assert set(pause_controls) == (set(controls) - {"击杀 25"}) | {"海克斯"}
     assert "P" in pause_controls
     assert "Esc" in pause_controls
     assert "空格" in pause_controls
@@ -105,6 +111,7 @@ def test_title_copy_names_the_game_and_lists_the_complete_controls() -> None:
     assert "放置炮塔" in pause_controls["R"]
     assert "继续" in pause_controls["P"]
     assert "标题" in pause_controls["Esc"]
+    assert "三选一" in pause_controls["海克斯"]
 
 
 def test_renderer_draws_title_field_pause_and_reads_movement_from_the_snapshot() -> None:
@@ -804,3 +811,42 @@ def test_renderer_draws_the_boss_sprite_and_boss_bar() -> None:
     renderer.draw(replace(base, boss=boss, boss_pending=False))
 
     assert frame_bytes(surface) != plain_frame
+
+
+def test_renderer_draws_the_hex_choice_and_exit_confirm_overlays() -> None:
+    session = GameSession()
+    session.step(InputFrame(confirm_pressed=True))
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+    base = replace(session.snapshot, spawn_warnings=(), spawn_queue=())
+
+    renderer.draw(base)
+    plain_frame = frame_bytes(surface)
+
+    choice = HexChoiceSnapshot(
+        offers=(
+            HexOfferSnapshot(HexKind.FIRE, 2),
+            HexOfferSnapshot(HexKind.LUCK, 1),
+            HexOfferSnapshot(HexKind.CRIT_CHANCE, 3),
+        ),
+        highlight=1,
+    )
+    renderer.draw(replace(base, hex_choice=choice, kills=50))
+    choice_frame = frame_bytes(surface)
+    assert choice_frame != plain_frame
+
+    renderer.draw(replace(base, hex_choice=replace(choice, highlight=2), kills=50))
+    assert frame_bytes(surface) != choice_frame
+
+    paused = replace(base, phase=Phase.PAUSED)
+    renderer.draw(paused)
+    pause_frame = frame_bytes(surface)
+    renderer.draw(
+        replace(paused, exit_confirm_open=True, exit_confirm_highlight=1)
+    )
+    assert frame_bytes(surface) != pause_frame
+
+    renderer.draw(paused, quit_confirm=QuitConfirmView(highlight=0))
+    quit_frame = frame_bytes(surface)
+    renderer.draw(paused, quit_confirm=QuitConfirmView(highlight=1))
+    assert frame_bytes(surface) != quit_frame

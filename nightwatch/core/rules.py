@@ -48,6 +48,7 @@ from .data import (
     FIELD_HEIGHT,
     FIELD_WIDTH,
     FIXED_DT,
+    FIXED_FPS,
     GUARD_ATTACK_HALF_ANGLE_DEGREES,
     GUARD_ATTACK_RANGE,
     GUARD_MAX_HEALTH,
@@ -59,6 +60,15 @@ from .data import (
     GENERATOR_RADIUS,
     GENERATOR_REPAIR_RANGE,
     DOWNED_DURATION_TICKS,
+    HEX_FIRE_DURATION_TICKS,
+    HEX_INDEX,
+    HEX_KILL_THRESHOLD,
+    HEX_KINDS,
+    HEX_LIGHTNING_RADIUS,
+    HEX_LIGHTNING_TARGETS,
+    HEX_MAX_LEVEL,
+    HEX_OFFER_COUNT,
+    HEX_POISON_DURATION_TICKS,
     GUARD_SHIELD_COOLDOWN_TICKS,
     GUARD_SHIELD_DURATION_TICKS,
     GUARD_SHIELD_SPEED_MULTIPLIER,
@@ -88,6 +98,7 @@ from .data import (
     UpgradeOwner,
     WAVE_COUNT,
     WEAPONS_BY_KIND,
+    HexKind,
     boss_attack_interval_ticks,
     boss_damage,
     boss_max_health,
@@ -98,6 +109,8 @@ from .data import (
     charger_spawn_point,
     crawler_spawn_point,
     engineer_projectile_range,
+    engineer_weapon_cooldown_ticks,
+    engineer_weapon_damage,
     engineer_weapon_range,
     generator_max_health,
     generator_regen_per_tick,
@@ -106,6 +119,18 @@ from .data import (
     guard_slash_damage,
     guard_weapon_cooldown_ticks,
     guard_weapon_damage,
+    guard_weapon_reach,
+    hex_crit_chance,
+    hex_crit_multiplier,
+    hex_fire_dps,
+    hex_giant_projectile_radius,
+    hex_lightning_chance,
+    hex_lightning_damage,
+    hex_poison_dps,
+    hex_poison_slow,
+    hex_power_multiplier,
+    hex_tier_weights,
+    hex_vitality_bonus,
     repair_hp_per_tick,
     scrap_reward,
     turret_cap,
@@ -128,6 +153,9 @@ from .events import (
     GeneratorDamaged,
     GuardUltimateUsed,
     GuardSlashed,
+    HexChoiceOpened,
+    HexChoiceSkipped,
+    HexChosen,
     IntermissionStarted,
     PlayerDamaged,
     PlayerDowned,
@@ -161,6 +189,8 @@ from .snapshot import (
     EnemyTargetKind,
     GameSnapshot,
     GeneratorSnapshot,
+    HexChoiceSnapshot,
+    HexOfferSnapshot,
     Phase,
     PlacementFailure,
     PlacementFeedback,
@@ -174,6 +204,163 @@ from .snapshot import (
     TurretSnapshot,
     TurretShotSnapshot,
 )
+
+
+_RNG_MASK = (1 << 64) - 1
+_RNG_MULTIPLIER = 6364136223846793005
+_RNG_INCREMENT = 1442695040888963407
+
+
+def _rng_next(state: int) -> tuple[int, int]:
+    """Advance the deterministic 64-bit LCG and return a 32-bit value."""
+    state = (state * _RNG_MULTIPLIER + _RNG_INCREMENT) & _RNG_MASK
+    return state, state >> 32
+
+
+def _rng_mix(state: int, *values: int) -> int:
+    """Fold tick and kill counts into the state so runs diverge naturally."""
+    mixed = state & _RNG_MASK
+    for index, value in enumerate(values):
+        mixed ^= (value * (0x9E3779B97F4A7C15 + index)) & _RNG_MASK
+        mixed = (mixed * _RNG_MULTIPLIER + _RNG_INCREMENT) & _RNG_MASK
+    return mixed
+
+
+def _rng_roll(state: int, chance: float) -> tuple[int, bool]:
+    if chance <= 0.0:
+        return state, False
+    state, value = _rng_next(state)
+    return state, value < chance * float(1 << 32)
+
+
+def _roll_chance(snapshot: GameSnapshot, chance: float) -> tuple[GameSnapshot, bool]:
+    if chance <= 0.0:
+        return snapshot, False
+    state, hit = _rng_roll(snapshot.rng_state, chance)
+    return replace(snapshot, rng_state=state), hit
+
+
+def _roll_hex_offers(
+    snapshot: GameSnapshot,
+) -> tuple[GameSnapshot, tuple[HexOfferSnapshot, ...]]:
+    """Roll up to three distinct Hex offers; Luck shifts the tier weights."""
+    luck = snapshot.hex_level(HexKind.LUCK)
+    state = _rng_mix(snapshot.rng_state, snapshot.tick + 1, snapshot.kills)
+    pool = [
+        kind
+        for kind in HEX_KINDS
+        if snapshot.hex_level(kind) < HEX_MAX_LEVEL
+        and (
+            kind is not HexKind.CRIT_DAMAGE
+            or snapshot.hex_level(HexKind.CRIT_CHANCE) > 0
+        )
+    ]
+    weights = hex_tier_weights(luck)
+    offers: list[HexOfferSnapshot] = []
+    while pool and len(offers) < HEX_OFFER_COUNT:
+        state, value = _rng_next(state)
+        kind = pool.pop(value % len(pool))
+        state, roll = _rng_next(state)
+        bucket = roll % 100
+        if bucket < weights[0]:
+            tier = 1
+        elif bucket < weights[0] + weights[1]:
+            tier = 2
+        else:
+            tier = 3
+        current = snapshot.hex_level(kind)
+        level = min(HEX_MAX_LEVEL, max(tier, current + 1))
+        offers.append(HexOfferSnapshot(kind=kind, level=level))
+    return replace(snapshot, rng_state=state), tuple(offers)
+
+
+def _raise_player_max_health(player: PlayerSnapshot, bonus: int) -> PlayerSnapshot:
+    new_max = player.max_health + bonus
+    if player.downed:
+        new_health = player.health
+    else:
+        new_health = min(new_max, player.health + bonus)
+    return replace(player, max_health=new_max, health=new_health)
+
+
+def _apply_hex_offer(
+    snapshot: GameSnapshot, offer: HexOfferSnapshot
+) -> tuple[GameSnapshot, int]:
+    """Apply one picked Hex and return the snapshot plus its resulting level."""
+    levels = list(snapshot.hex_levels)
+    index = HEX_INDEX[offer.kind]
+    old_level = levels[index]
+    new_level = max(old_level, min(offer.level, HEX_MAX_LEVEL))
+    levels[index] = new_level
+    snapshot = replace(
+        snapshot,
+        hex_levels=tuple(levels),
+        hex_choice=None,
+    )
+    if offer.kind is HexKind.VITALITY and new_level > old_level:
+        bonus = hex_vitality_bonus(new_level) - hex_vitality_bonus(old_level)
+        snapshot = replace(
+            snapshot,
+            guard=_raise_player_max_health(snapshot.guard, bonus),
+            engineer=_raise_player_max_health(snapshot.engineer, bonus),
+        )
+    return snapshot, new_level
+
+
+def _advance_hex_choice(
+    snapshot: GameSnapshot,
+    frame: InputFrame,
+    events: list[GameEvent],
+) -> GameSnapshot:
+    """Move the highlight, confirm an offer, or skip the pending choice."""
+    choice = snapshot.hex_choice
+    if choice is None or not choice.offers:
+        return replace(snapshot, hex_choice=None)
+    count = len(choice.offers)
+    highlight = choice.highlight % count
+    if frame.menu_previous_pressed:
+        highlight = (highlight - 1) % count
+    if frame.menu_next_pressed:
+        highlight = (highlight + 1) % count
+    if highlight != choice.highlight:
+        choice = replace(choice, highlight=highlight)
+        snapshot = replace(snapshot, hex_choice=choice)
+    if frame.cancel_pressed:
+        events.append(HexChoiceSkipped())
+        return replace(snapshot, hex_choice=None)
+    if (
+        frame.confirm_pressed
+        or frame.guard.attack_pressed
+        or frame.engineer.attack_pressed
+    ):
+        offer = choice.offers[highlight]
+        snapshot, level = _apply_hex_offer(snapshot, offer)
+        events.append(HexChosen(offer.kind, level))
+    return snapshot
+
+
+def _maybe_open_hex_choice(
+    snapshot: GameSnapshot, events: list[GameEvent]
+) -> GameSnapshot:
+    """Open one choice whenever the shared kill count reaches the next 25."""
+    if snapshot.phase not in (Phase.PLAYING, Phase.INTERMISSION):
+        return snapshot
+    if snapshot.hex_choice is not None:
+        return snapshot
+    while snapshot.kills // HEX_KILL_THRESHOLD > snapshot.hex_offers_given:
+        snapshot = replace(
+            snapshot,
+            hex_offers_given=snapshot.hex_offers_given + 1,
+        )
+        snapshot, offers = _roll_hex_offers(snapshot)
+        if offers:
+            snapshot = replace(
+                snapshot,
+                hex_choice=HexChoiceSnapshot(offers=offers, highlight=0),
+            )
+            events.append(HexChoiceOpened(offers))
+            break
+    return snapshot
 
 
 def _clamp_to_field(position: Vec2, radius: float) -> Vec2:
@@ -342,6 +529,9 @@ def _advance_world(
 ) -> tuple[GameSnapshot, list[GameEvent]]:
     """Advance active play by one fixed 1/60 second step."""
     events: list[GameEvent] = []
+    if snapshot.hex_choice is not None:
+        # A Hex choice freezes the whole simulation until it is resolved.
+        return _advance_hex_choice(snapshot, frame, events), events
     snapshot = _tick_slash_effect(snapshot)
     snapshot = _tick_turret_shots(snapshot)
     snapshot = _tick_effects(snapshot)
@@ -394,6 +584,7 @@ def _advance_world_tick(
     snapshot = _advance_ultimates(snapshot, frame, events)
     snapshot = _regenerate_generator(snapshot)
     snapshot = _advance_wave_spawns(snapshot)
+    snapshot = _advance_dots(snapshot, events)
     snapshot = _advance_placement(snapshot, frame, anchored_roles, events)
     snapshot, attack_events = _guard_attack(
         snapshot,
@@ -418,6 +609,12 @@ def _advance_world_tick(
     snapshot = _append_event_effects(snapshot, events)
     snapshot, outcome_events = _resolve_outcome(snapshot)
     events.extend(outcome_events)
+    new_kills = sum(
+        1 for event in events if isinstance(event, EnemyDefeated)
+    )
+    if new_kills:
+        snapshot = replace(snapshot, kills=snapshot.kills + new_kills)
+    snapshot = _maybe_open_hex_choice(snapshot, events)
     return snapshot
 
 
@@ -1423,6 +1620,8 @@ def _advance_intermission(
     snapshot: GameSnapshot, frame: InputFrame
 ) -> tuple[GameSnapshot, list[GameEvent]]:
     events: list[GameEvent] = []
+    if snapshot.hex_choice is not None:
+        return _advance_hex_choice(snapshot, frame, events), events
     snapshot = _tick_catalogue_feedback(snapshot)
 
     if snapshot.catalogue_open:
@@ -1616,6 +1815,128 @@ def _end_repair_channel(
     ), [RepairStopped(channel.kind, channel.turret_id)]
 
 
+def _apply_weapon_elements(
+    enemy: EnemySnapshot, snapshot: GameSnapshot
+) -> EnemySnapshot:
+    """Refresh the weapon's burn and poison on a surviving target."""
+    fire_level = snapshot.hex_level(HexKind.FIRE)
+    poison_level = snapshot.hex_level(HexKind.POISON)
+    if fire_level <= 0 and poison_level <= 0:
+        return enemy
+    changes: dict[str, int | float] = {}
+    if fire_level > 0:
+        changes["burn_remaining_ticks"] = HEX_FIRE_DURATION_TICKS
+        changes["burn_dps"] = hex_fire_dps(fire_level)
+    if poison_level > 0:
+        changes["poison_remaining_ticks"] = HEX_POISON_DURATION_TICKS
+        changes["poison_dps"] = hex_poison_dps(poison_level)
+    return replace(enemy, **changes)
+
+
+def _advance_enemy_dot(
+    enemy: EnemySnapshot, events: list[GameEvent]
+) -> tuple[EnemySnapshot | None, int]:
+    """Tick burn and poison once; return the enemy and any scrap earned."""
+    burn = enemy.burn_remaining_ticks
+    poison = enemy.poison_remaining_ticks
+    if burn <= 0 and poison <= 0:
+        return enemy, 0
+    damage = 0.0
+    if burn > 0:
+        damage += enemy.burn_dps / FIXED_FPS
+        burn -= 1
+    if poison > 0:
+        damage += enemy.poison_dps / FIXED_FPS
+        poison -= 1
+    health = enemy.health - damage
+    if health <= 0:
+        events.append(EnemyDefeated(enemy.enemy_id, enemy.position))
+        return None, scrap_reward(enemy.kind)
+    return (
+        replace(
+            enemy,
+            health=health,
+            burn_remaining_ticks=burn,
+            burn_dps=enemy.burn_dps if burn > 0 else 0.0,
+            poison_remaining_ticks=poison,
+            poison_dps=enemy.poison_dps if poison > 0 else 0.0,
+        ),
+        0,
+    )
+
+
+def _advance_dots(
+    snapshot: GameSnapshot, events: list[GameEvent]
+) -> GameSnapshot:
+    if not snapshot.enemies and snapshot.boss is None:
+        return snapshot
+    enemies: list[EnemySnapshot] = []
+    scrap = snapshot.scrap
+    for enemy in snapshot.enemies:
+        updated, reward = _advance_enemy_dot(enemy, events)
+        scrap += reward
+        if updated is not None:
+            enemies.append(updated)
+    boss = snapshot.boss
+    if boss is not None:
+        boss, reward = _advance_enemy_dot(boss, events)
+        scrap += reward
+    return replace(
+        snapshot,
+        enemies=tuple(enemies),
+        boss=boss,
+        scrap=scrap,
+    )
+
+
+def _apply_lightning_chain(
+    enemies: list[EnemySnapshot],
+    boss: EnemySnapshot | None,
+    source_position: Vec2,
+    exclude_id: int,
+    exclude_boss: bool,
+    damage: float,
+    events: list[GameEvent],
+) -> tuple[list[EnemySnapshot], EnemySnapshot | None, int, list[Vec2]]:
+    """Strike up to two other enemies near a weapon hit with lightning."""
+    candidates: list[tuple[float, int, int, bool]] = []
+    for enemy in enemies:
+        if enemy.enemy_id == exclude_id:
+            continue
+        distance = (enemy.position - source_position).length()
+        if distance <= HEX_LIGHTNING_RADIUS + 1e-9:
+            candidates.append((distance, 0, enemy.enemy_id, False))
+    if boss is not None and not exclude_boss:
+        distance = (boss.position - source_position).length()
+        if distance <= HEX_LIGHTNING_RADIUS + 1e-9:
+            candidates.append((distance, 1, boss.enemy_id, True))
+    candidates.sort(key=lambda candidate: (candidate[0], candidate[1], candidate[2]))
+    selected = candidates[:HEX_LIGHTNING_TARGETS]
+    selected_ids = {candidate[2] for candidate in selected if not candidate[3]}
+    selected_boss = any(candidate[3] for candidate in selected)
+    if not selected:
+        return enemies, boss, 0, []
+
+    remaining: list[EnemySnapshot] = []
+    scrap = 0
+    hit_positions: list[Vec2] = []
+    for enemy in enemies:
+        if enemy.enemy_id in selected_ids:
+            hit_positions.append(enemy.position)
+            damaged, reward = _hit_enemy(enemy, damage, events)
+            scrap += reward
+            if damaged is not None:
+                remaining.append(damaged)
+        else:
+            remaining.append(enemy)
+    if selected_boss and boss is not None:
+        hit_positions.append(boss.position)
+        damaged, reward = _hit_enemy(boss, damage, events)
+        scrap += reward
+        boss = damaged
+    return remaining, boss, scrap, hit_positions
+
+
 def _damage_enemy(
     enemy: EnemySnapshot,
     damage: float,
@@ -1658,10 +1979,12 @@ def _guard_attack(
         attack_cooldown_ticks=guard_weapon_cooldown_ticks(
             weapon,
             snapshot.upgrade_level(UpgradeKind.GUARD_ATTACK_SPEED),
+            snapshot.hex_level(HexKind.HASTE),
         ),
     )
     events: list[GameEvent] = [GuardSlashed(guard.position, guard.facing)]
     facing = guard.facing.normalized()
+    reach = guard_weapon_reach(weapon, snapshot.hex_level(HexKind.GIANT))
     snapshot = replace(
         snapshot,
         slash_effect=SlashEffectSnapshot(
@@ -1669,18 +1992,31 @@ def _guard_attack(
             facing=facing,
             remaining_ticks=GUARD_SLASH_EFFECT_TICKS,
             weapon=weapon.kind,
+            reach=reach,
         ),
     )
     minimum_dot = math.cos(math.radians(weapon.half_angle_degrees))
     target_ids: set[int] = set()
     slash_damage = guard_weapon_damage(
         weapon, snapshot.upgrade_level(UpgradeKind.GUARD_DAMAGE)
-    )
+    ) * hex_power_multiplier(snapshot.hex_level(HexKind.POWER))
+    crit = False
+    crit_chance = hex_crit_chance(snapshot.hex_level(HexKind.CRIT_CHANCE))
+    if crit_chance > 0.0:
+        snapshot, crit = _roll_chance(snapshot, crit_chance)
+    if crit:
+        slash_damage *= hex_crit_multiplier(
+            snapshot.hex_level(HexKind.CRIT_DAMAGE)
+        )
+    lightning_level = snapshot.hex_level(HexKind.LIGHTNING)
+    lightning_chance = hex_lightning_chance(lightning_level)
+    lightning_damage = hex_lightning_damage(lightning_level)
+    rng_state = snapshot.rng_state
 
     for enemy in snapshot.enemies:
         offset = enemy.position - guard.position
         distance = offset.length()
-        if distance > weapon.reach:
+        if distance > reach:
             continue
         if distance == 0.0 or facing.dot(offset.normalized()) >= minimum_dot - 1e-9:
             target_ids.add(enemy.enemy_id)
@@ -1689,40 +2025,76 @@ def _guard_attack(
     if boss is not None:
         offset = boss.position - guard.position
         distance = offset.length()
-        if distance <= weapon.reach and (
+        if distance <= reach and (
             distance == 0.0
             or facing.dot(offset.normalized()) >= minimum_dot - 1e-9
         ):
             target_ids.add(boss.enemy_id)
 
     enemies: list[EnemySnapshot] = []
-    defeated = 0
+    scrap = snapshot.scrap
     hit_positions: list[Vec2] = []
+    lightning_triggers: list[tuple[Vec2, int, bool]] = []
     for enemy in snapshot.enemies:
         if enemy.enemy_id not in target_ids:
             enemies.append(enemy)
             continue
         hit_positions.append(enemy.position)
         damaged, reward = _hit_enemy(enemy, slash_damage, events)
-        defeated += reward
+        scrap += reward
         if damaged is not None:
+            damaged = _apply_weapon_elements(damaged, snapshot)
             enemies.append(damaged)
+        if lightning_chance > 0.0:
+            rng_state, triggered = _rng_roll(rng_state, lightning_chance)
+            if triggered:
+                lightning_triggers.append((enemy.position, enemy.enemy_id, False))
 
     if boss is not None and boss.enemy_id in target_ids:
         hit_positions.append(boss.position)
+        boss_position = boss.position
+        boss_id = boss.enemy_id
         damaged, reward = _hit_enemy(boss, slash_damage, events)
-        defeated += reward
+        scrap += reward
+        if damaged is not None:
+            damaged = _apply_weapon_elements(damaged, snapshot)
         boss = damaged
+        if lightning_chance > 0.0:
+            rng_state, triggered = _rng_roll(rng_state, lightning_chance)
+            if triggered:
+                lightning_triggers.append((boss_position, boss_id, True))
+
+    lightning_positions: list[Vec2] = []
+    for source_position, source_id, source_is_boss in lightning_triggers:
+        enemies, boss, reward, chain_positions = _apply_lightning_chain(
+            enemies,
+            boss,
+            source_position,
+            source_id,
+            source_is_boss,
+            lightning_damage,
+            events,
+        )
+        scrap += reward
+        lightning_positions.append(source_position)
+        lightning_positions.extend(chain_positions)
 
     snapshot = replace(
         snapshot,
         guard=guard,
         enemies=tuple(enemies),
         boss=boss,
-        scrap=snapshot.scrap + defeated,
+        scrap=scrap,
+        rng_state=rng_state,
     )
     for position in hit_positions:
         snapshot = _spawn_effect(snapshot, EffectKind.HIT, position, 30.0, 10)
+        if crit:
+            snapshot = _spawn_effect(snapshot, EffectKind.CRIT, position, 44.0, 12)
+    for position in lightning_positions:
+        snapshot = _spawn_effect(
+            snapshot, EffectKind.LIGHTNING, position, 30.0, 8
+        )
     return snapshot, events
 
 
@@ -1739,7 +2111,10 @@ def _engineer_attack(
 
     weapon = WEAPONS_BY_KIND[engineer.weapon]
     engineer = replace(
-        engineer, attack_cooldown_ticks=math.ceil(weapon.cooldown_ticks)
+        engineer,
+        attack_cooldown_ticks=engineer_weapon_cooldown_ticks(
+            weapon, snapshot.hex_level(HexKind.HASTE)
+        ),
     )
     direction = engineer.facing.normalized()
     if direction.length() == 0.0:
@@ -1747,6 +2122,16 @@ def _engineer_attack(
     reach = engineer_weapon_range(
         weapon, snapshot.upgrade_level(UpgradeKind.PULSE_RANGE)
     )
+    projectile_radius = hex_giant_projectile_radius(
+        snapshot.hex_level(HexKind.GIANT)
+    )
+    damage = engineer_weapon_damage(
+        weapon, snapshot.hex_level(HexKind.POWER)
+    )
+    crit = False
+    crit_chance = hex_crit_chance(snapshot.hex_level(HexKind.CRIT_CHANCE))
+    if crit_chance > 0.0:
+        snapshot, crit = _roll_chance(snapshot, crit_chance)
     base_angle = math.atan2(direction.y, direction.x)
     spread = math.radians(weapon.spread_degrees)
     projectiles: list[ProjectileSnapshot] = []
@@ -1767,8 +2152,10 @@ def _engineer_attack(
                 position=engineer.position,
                 direction=projectile_direction,
                 remaining_distance=reach,
-                damage=weapon.damage,
+                damage=damage,
                 speed=weapon.projectile_speed,
+                radius=projectile_radius,
+                crit=crit,
             )
         )
         next_id += 1
@@ -1792,6 +2179,15 @@ def _advance_projectiles(
     scrap = snapshot.scrap
     events: list[GameEvent] = []
     remaining_projectiles: list[ProjectileSnapshot] = []
+    rng_state = snapshot.rng_state
+    lightning_level = snapshot.hex_level(HexKind.LIGHTNING)
+    lightning_chance = hex_lightning_chance(lightning_level)
+    lightning_damage = hex_lightning_damage(lightning_level)
+    crit_multiplier = hex_crit_multiplier(
+        snapshot.hex_level(HexKind.CRIT_DAMAGE)
+    )
+    crit_positions: list[Vec2] = []
+    lightning_positions: list[Vec2] = []
 
     for projectile in snapshot.projectiles:
         travel = min(
@@ -1806,7 +2202,10 @@ def _advance_projectiles(
 
         for index, enemy in enumerate(enemies):
             t = segment_circle_entry(
-                projectile.position, end, enemy.position, enemy.radius
+                projectile.position,
+                end,
+                enemy.position,
+                enemy.radius + projectile.radius,
             )
             if t is None:
                 continue
@@ -1816,7 +2215,10 @@ def _advance_projectiles(
 
         if boss is not None:
             t = segment_circle_entry(
-                projectile.position, end, boss.position, boss.radius
+                projectile.position,
+                end,
+                boss.position,
+                boss.radius + projectile.radius,
             )
             if t is not None and (hit_t is None or t < hit_t):
                 hit_index = None
@@ -1839,33 +2241,84 @@ def _advance_projectiles(
             travel * (hit_t or 0.0)
         )
         events.append(PulseHit(hit_position))
+        damage = projectile.damage
+        if projectile.crit:
+            damage *= crit_multiplier
+            crit_positions.append(hit_position)
         if hit_boss:
             assert boss is not None
-            damaged, reward = _hit_enemy(boss, projectile.damage, events)
+            source_position = boss.position
+            source_id = boss.enemy_id
+            damaged, reward = _hit_enemy(boss, damage, events)
             scrap += reward
+            if damaged is not None:
+                damaged = _apply_weapon_elements(damaged, snapshot)
             boss = damaged
+            if lightning_chance > 0.0:
+                rng_state, triggered = _rng_roll(rng_state, lightning_chance)
+                if triggered:
+                    enemies, boss, reward, chain_positions = (
+                        _apply_lightning_chain(
+                            enemies,
+                            boss,
+                            source_position,
+                            source_id,
+                            True,
+                            lightning_damage,
+                            events,
+                        )
+                    )
+                    scrap += reward
+                    lightning_positions.append(source_position)
+                    lightning_positions.extend(chain_positions)
         else:
             assert hit_index is not None
             enemy = enemies[hit_index]
+            source_position = enemy.position
+            source_id = enemy.enemy_id
             damaged, reward = _hit_enemy(
-                enemy, projectile.damage, events
+                enemy, damage, events
             )
             scrap += reward
             if damaged is None:
                 enemies.pop(hit_index)
             else:
-                enemies[hit_index] = damaged
+                enemies[hit_index] = _apply_weapon_elements(damaged, snapshot)
+            if lightning_chance > 0.0:
+                rng_state, triggered = _rng_roll(rng_state, lightning_chance)
+                if triggered:
+                    enemies, boss, reward, chain_positions = (
+                        _apply_lightning_chain(
+                            enemies,
+                            boss,
+                            source_position,
+                            source_id,
+                            False,
+                            lightning_damage,
+                            events,
+                        )
+                    )
+                    scrap += reward
+                    lightning_positions.append(source_position)
+                    lightning_positions.extend(chain_positions)
 
-    return (
-        replace(
-            snapshot,
-            enemies=tuple(enemies),
-            boss=boss,
-            projectiles=tuple(remaining_projectiles),
-            scrap=scrap,
-        ),
-        events,
+    snapshot = replace(
+        snapshot,
+        enemies=tuple(enemies),
+        boss=boss,
+        projectiles=tuple(remaining_projectiles),
+        scrap=scrap,
+        rng_state=rng_state,
     )
+    for position in crit_positions:
+        snapshot = _spawn_effect(
+            snapshot, EffectKind.CRIT, position, 40.0, 12
+        )
+    for position in lightning_positions:
+        snapshot = _spawn_effect(
+            snapshot, EffectKind.LIGHTNING, position, 28.0, 8
+        )
+    return snapshot, events
 
 
 def _advance_wave_spawns(snapshot: GameSnapshot) -> GameSnapshot:
@@ -1923,25 +2376,48 @@ def _advance_enemies(
     generator = snapshot.generator
     turrets = list(snapshot.turrets)
     enemies: list[EnemySnapshot] = []
+    poison_slow = hex_poison_slow(snapshot.hex_level(HexKind.POISON))
 
     for enemy in snapshot.enemies:
+        speed_factor = (
+            1.0 - poison_slow if enemy.poison_remaining_ticks > 0 else 1.0
+        )
         if enemy.kind is EnemyKind.CHARGER:
             enemy, guard, engineer, generator, turrets = _advance_charger(
-                enemy, guard, engineer, generator, turrets, events, hit_roles
+                enemy,
+                guard,
+                engineer,
+                generator,
+                turrets,
+                events,
+                hit_roles,
+                speed_factor,
             )
         elif enemy.kind is EnemyKind.BLOATER:
             enemy, guard, engineer, generator, turrets = _advance_bloater(
-                enemy, guard, engineer, generator, turrets, events, hit_roles
+                enemy,
+                guard,
+                engineer,
+                generator,
+                turrets,
+                events,
+                hit_roles,
+                speed_factor,
             )
         else:
-            enemy, generator = _advance_crawler(enemy, generator, events)
+            enemy, generator = _advance_crawler(
+                enemy, generator, events, speed_factor
+            )
         if enemy is not None:
             enemies.append(enemy)
 
     boss = snapshot.boss
     if boss is not None:
+        boss_speed_factor = (
+            1.0 - poison_slow if boss.poison_remaining_ticks > 0 else 1.0
+        )
         boss, guard, engineer = _advance_boss(
-            boss, guard, engineer, events, hit_roles
+            boss, guard, engineer, events, hit_roles, boss_speed_factor
         )
 
     return replace(
@@ -1961,6 +2437,7 @@ def _advance_boss(
     engineer: PlayerSnapshot,
     events: list[GameEvent],
     hit_roles: set[Role],
+    speed_factor: float = 1.0,
 ) -> tuple[EnemySnapshot, PlayerSnapshot, PlayerSnapshot]:
     """A boss only ever hunts standing players, never facilities."""
     cooldown = max(0, enemy.attack_cooldown_ticks - 1)
@@ -1986,7 +2463,7 @@ def _advance_boss(
     position = enemy.position
     if distance > stop_distance:
         step = min(
-            boss_speed(enemy.boss_wave) * FIXED_DT,
+            boss_speed(enemy.boss_wave) * speed_factor * FIXED_DT,
             distance - stop_distance,
         )
         position = enemy.position + offset.normalized() * step
@@ -2028,6 +2505,7 @@ def _advance_crawler(
     enemy: EnemySnapshot,
     generator: GeneratorSnapshot,
     events: list[GameEvent],
+    speed_factor: float = 1.0,
 ) -> tuple[EnemySnapshot, GeneratorSnapshot]:
     cooldown = max(0, enemy.attack_cooldown_ticks - 1)
     offset = generator.position - enemy.position
@@ -2037,7 +2515,8 @@ def _advance_crawler(
 
     if distance > stop_distance:
         position = enemy.position + offset.normalized() * min(
-            CRAWLER_SPEED * FIXED_DT, distance - stop_distance
+            CRAWLER_SPEED * speed_factor * FIXED_DT,
+            distance - stop_distance,
         )
         distance = (generator.position - position).length()
 
@@ -2122,6 +2601,7 @@ def _advance_bloater(
     turrets: list[TurretSnapshot],
     events: list[GameEvent],
     hit_roles: set[Role],
+    speed_factor: float = 1.0,
 ) -> tuple[
     EnemySnapshot | None,
     PlayerSnapshot,
@@ -2166,7 +2646,7 @@ def _advance_bloater(
             turrets,
         )
 
-    step = BLOATER_SPEED * FIXED_DT
+    step = BLOATER_SPEED * speed_factor * FIXED_DT
     if distance - step <= BLOATER_STOP_DISTANCE + 1e-9:
         position = enemy.position + offset.normalized() * (
             distance - BLOATER_STOP_DISTANCE
@@ -2311,6 +2791,7 @@ def _advance_charger(
     turrets: list[TurretSnapshot],
     events: list[GameEvent],
     hit_roles: set[Role],
+    speed_factor: float = 1.0,
 ) -> tuple[
     EnemySnapshot,
     PlayerSnapshot,
@@ -2344,7 +2825,7 @@ def _advance_charger(
                 generator,
                 turrets,
             )
-        step = min(CHARGER_SPEED * FIXED_DT, distance)
+        step = min(CHARGER_SPEED * speed_factor * FIXED_DT, distance)
         return (
             replace(enemy, position=enemy.position + offset.normalized() * step),
             guard,
@@ -2378,7 +2859,14 @@ def _advance_charger(
 
     if enemy.mode is EnemyMode.DASHING:
         return _advance_charger_dash(
-            enemy, guard, engineer, generator, turrets, events, hit_roles
+            enemy,
+            guard,
+            engineer,
+            generator,
+            turrets,
+            events,
+            hit_roles,
+            speed_factor,
         )
 
     remaining = enemy.recovery_ticks_remaining - 1
@@ -2413,6 +2901,7 @@ def _advance_charger_dash(
     turrets: list[TurretSnapshot],
     events: list[GameEvent],
     hit_roles: set[Role],
+    speed_factor: float = 1.0,
 ) -> tuple[
     EnemySnapshot,
     PlayerSnapshot,
@@ -2421,7 +2910,7 @@ def _advance_charger_dash(
     list[TurretSnapshot],
 ]:
     travel = min(
-        CHARGER_DASH_SPEED * FIXED_DT,
+        CHARGER_DASH_SPEED * speed_factor * FIXED_DT,
         enemy.dash_remaining_distance,
     )
     if travel <= 0.0:

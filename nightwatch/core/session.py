@@ -52,7 +52,8 @@ class GameSession:
                 events.append(GameStarted())
         elif snapshot.phase in (Phase.PLAYING, Phase.INTERMISSION):
             if frame.pause_pressed and not (
-                snapshot.catalogue_open and frame.cancel_pressed
+                (snapshot.catalogue_open or snapshot.hex_choice is not None)
+                and frame.cancel_pressed
             ):
                 snapshot = replace(
                     snapshot,
@@ -67,9 +68,47 @@ class GameSession:
                 snapshot, world_events = _advance_world(snapshot, frame)
                 events.extend(world_events)
         elif snapshot.phase is Phase.PAUSED:
-            if frame.cancel_pressed:
-                snapshot = initial_snapshot()
-                events.append(ReturnedToTitle())
+            if snapshot.exit_confirm_open:
+                if frame.cancel_pressed:
+                    snapshot = replace(
+                        snapshot,
+                        exit_confirm_open=False,
+                        exit_confirm_highlight=0,
+                    )
+                elif frame.menu_previous_pressed or frame.menu_next_pressed:
+                    snapshot = replace(
+                        snapshot,
+                        exit_confirm_highlight=1 - snapshot.exit_confirm_highlight,
+                    )
+                elif frame.pause_pressed:
+                    snapshot = replace(
+                        snapshot,
+                        phase=snapshot.paused_from or Phase.PLAYING,
+                        paused_from=None,
+                        exit_confirm_open=False,
+                        exit_confirm_highlight=0,
+                    )
+                    events.append(GameResumed())
+                elif (
+                    frame.confirm_pressed
+                    or frame.guard.attack_pressed
+                    or frame.engineer.attack_pressed
+                ):
+                    if snapshot.exit_confirm_highlight == 1:
+                        snapshot = initial_snapshot()
+                        events.append(ReturnedToTitle())
+                    else:
+                        snapshot = replace(
+                            snapshot,
+                            exit_confirm_open=False,
+                            exit_confirm_highlight=0,
+                        )
+            elif frame.cancel_pressed:
+                snapshot = replace(
+                    snapshot,
+                    exit_confirm_open=True,
+                    exit_confirm_highlight=0,
+                )
             elif frame.pause_pressed:
                 snapshot = replace(
                     snapshot,

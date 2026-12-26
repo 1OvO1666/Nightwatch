@@ -11,10 +11,11 @@ from pathlib import Path
 import pygame
 
 from .audio import AudioPlayer
-from .core import FIXED_DT, GameSession, Phase
+from .core import FIXED_DT, GameSession, InputFrame, Phase
 from .keyboard import KeyboardInput
 from .render import (
     GAME_TITLE,
+    QuitConfirmView,
     SETTINGS_ROW_COUNT,
     WINDOW_SIZE,
     Renderer,
@@ -59,6 +60,8 @@ class GameApp:
         self.fullscreen = False
         self.settings_open = False
         self.settings_index = 0
+        self.quit_confirm_open = False
+        self.quit_confirm_highlight = 0
         self.save_path = (
             Path(save_path) if save_path is not None else default_save_path()
         )
@@ -141,16 +144,49 @@ class GameApp:
         self.keyboard = KeyboardInput(esc_pauses=self.esc_pauses)
         self._set_notice(f"已读档 · 第 {snapshot.wave} 波")
 
+    # -- quit confirmation -------------------------------------------------
+
+    def _request_quit(self) -> bool:
+        """Handle a window-close request; return True to close immediately."""
+        if self.quit_confirm_open:
+            return False
+        phase = self.session.snapshot.phase
+        if phase in (Phase.TITLE, Phase.VICTORY, Phase.DEFEAT):
+            return True
+        if phase in (Phase.PLAYING, Phase.INTERMISSION):
+            result = self.session.step(InputFrame(pause_pressed=True))
+            self.audio.play_events(result.events)
+            self.keyboard = KeyboardInput(esc_pauses=self.esc_pauses)
+        self.settings_open = False
+        self.quit_confirm_open = True
+        self.quit_confirm_highlight = 0
+        return False
+
+    def _handle_quit_confirm_key(self, key: int) -> None:
+        if key == pygame.K_ESCAPE:
+            self.quit_confirm_open = False
+        elif key in (pygame.K_w, pygame.K_UP, pygame.K_s, pygame.K_DOWN):
+            self.quit_confirm_highlight = 1 - self.quit_confirm_highlight
+        elif key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
+            if self.quit_confirm_highlight == 1:
+                self._running = False
+            else:
+                self.quit_confirm_open = False
+
     # -- event pump --------------------------------------------------------
 
     def pump_events(self) -> None:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
-                self._running = False
+                if self._request_quit():
+                    self._running = False
                 continue
             if event.type == pygame.WINDOWFOCUSGAINED:
                 _quiet_ime()
             if event.type == pygame.KEYDOWN:
+                if self.quit_confirm_open:
+                    self._handle_quit_confirm_key(event.key)
+                    continue
                 if event.key == pygame.K_F11:
                     self.set_fullscreen(not self.fullscreen)
                     continue
@@ -212,10 +248,16 @@ class GameApp:
                 esc_pauses=self.esc_pauses,
             )
         notice = self._notice if self._notice_frames > 0 else None
+        quit_confirm = (
+            QuitConfirmView(highlight=self.quit_confirm_highlight)
+            if self.quit_confirm_open
+            else None
+        )
         self.renderer.draw(
             self.session.snapshot,
             muted=self.audio.muted,
             settings=settings,
+            quit_confirm=quit_confirm,
             notice=notice,
         )
         pygame.display.flip()

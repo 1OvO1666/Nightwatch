@@ -113,6 +113,9 @@ def fight_at_generator_until(
 ) -> None:
     for _ in range(max_ticks):
         snapshot = session.snapshot
+        if snapshot.hex_choice is not None:
+            session.step(InputFrame(cancel_pressed=True))
+            continue
         if predicate(snapshot):
             return
         session.step(InputFrame(guard=guard_fight_input(snapshot)))
@@ -179,6 +182,9 @@ def play_wave_with_chargers_until(
 
     for _ in range(max_ticks):
         snapshot = session.snapshot
+        if snapshot.hex_choice is not None:
+            session.step(InputFrame(cancel_pressed=True))
+            continue
         if predicate(snapshot):
             return
         if snapshot.guard.downed and not snapshot.engineer.downed:

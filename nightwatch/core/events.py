@@ -3,9 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .geometry import Vec2
-from .data import UpgradeKind
+from .data import HexKind, UpgradeKind
 from .snapshot import (
     CatalogueFailure,
+    HexOfferSnapshot,
     PlacementFailure,
     RepairTargetKind,
     Role,
@@ -264,6 +265,26 @@ class UpgradePurchaseRejected:
     buyer: Role
 
 
+@dataclass(frozen=True, slots=True)
+class HexChoiceOpened:
+    """Enough monsters were defeated and a shared Hex choice appeared."""
+
+    offers: tuple[HexOfferSnapshot, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class HexChosen:
+    """The team picked one Hex augmentation."""
+
+    kind: HexKind
+    level: int
+
+
+@dataclass(frozen=True, slots=True)
+class HexChoiceSkipped:
+    """The team skipped the pending Hex choice."""
+
+
 GameEvent = (
     GameStarted
     | GamePaused
@@ -300,4 +321,7 @@ GameEvent = (
     | CatalogueClosed
     | UpgradePurchased
     | UpgradePurchaseRejected
+    | HexChoiceOpened
+    | HexChosen
+    | HexChoiceSkipped
 )

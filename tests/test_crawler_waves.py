@@ -228,7 +228,9 @@ def test_a_paused_game_freezes_the_slash_fan_and_escaping_clears_it() -> None:
     assert after.slash_effect.remaining_ticks == effect.remaining_ticks - 1
 
     session.step(InputFrame(pause_pressed=True))
-    title = session.step(InputFrame(cancel_pressed=True)).snapshot
+    session.step(InputFrame(cancel_pressed=True))
+    session.step(InputFrame(menu_next_pressed=True))
+    title = session.step(InputFrame(confirm_pressed=True)).snapshot
     assert title.phase is Phase.TITLE
     assert title.slash_effect is None
 

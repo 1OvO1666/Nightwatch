@@ -285,7 +285,9 @@ def test_a_paused_game_freezes_turret_shot_traces_and_escaping_clears_them() -> 
     assert after.turret_shots[0].remaining_ticks == shot.remaining_ticks - 1
 
     session.step(InputFrame(pause_pressed=True))
-    title = session.step(InputFrame(cancel_pressed=True)).snapshot
+    session.step(InputFrame(cancel_pressed=True))
+    session.step(InputFrame(menu_next_pressed=True))
+    title = session.step(InputFrame(confirm_pressed=True)).snapshot
     assert title.phase is Phase.TITLE
     assert title.turret_shots == ()
 
@@ -852,6 +854,8 @@ def _wave_two_with_downed_guard_near_engineer() -> GameSession:
 def _guard_fight_step(
     session: GameSession, engineer_input: PlayerInput | None = None
 ) -> StepResult:
+    if session.snapshot.hex_choice is not None:
+        return session.step(InputFrame(cancel_pressed=True))
     return session.step(
         InputFrame(
             guard=guard_fight_input(session.snapshot),

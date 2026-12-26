@@ -4,10 +4,14 @@ from dataclasses import dataclass
 from enum import Enum
 
 from .data import (
+    HEX_COUNT,
+    HEX_INDEX,
+    HEX_RNG_SEED,
     TURRET_CAP,
     UPGRADE_COUNT,
     UPGRADE_INDEX,
     EnemyKind,
+    HexKind,
     UpgradeKind,
     WAVE_COUNT,
     WeaponKind,
@@ -82,6 +86,7 @@ class SlashEffectSnapshot:
     facing: Vec2
     remaining_ticks: int
     weapon: WeaponKind = WeaponKind.SWORD
+    reach: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +108,8 @@ class EffectKind(Enum):
     ULTIMATE_GUARD = "ultimate_guard"
     ULTIMATE_ENGINEER = "ultimate_engineer"
     BOSS_SLAM = "boss_slam"
+    CRIT = "crit"
+    LIGHTNING = "lightning"
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +196,10 @@ class EnemySnapshot:
     target_kind: EnemyTargetKind | None = None
     fuse_ticks_remaining: int = 0
     boss_wave: int = 0
+    burn_remaining_ticks: int = 0
+    burn_dps: float = 0.0
+    poison_remaining_ticks: int = 0
+    poison_dps: float = 0.0
 
     @property
     def target(self) -> EnemyTargetKind | None:
@@ -221,6 +232,24 @@ class ProjectileSnapshot:
     remaining_distance: float
     damage: float = 14.0
     speed: float = 760.0
+    radius: float = 0.0
+    crit: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class HexOfferSnapshot:
+    """One of the three Hex augmentations shown after enough kills."""
+
+    kind: HexKind
+    level: int
+
+
+@dataclass(frozen=True, slots=True)
+class HexChoiceSnapshot:
+    """A pending shared Hex selection; the simulation waits for it."""
+
+    offers: tuple[HexOfferSnapshot, ...]
+    highlight: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +293,13 @@ class GameSnapshot:
     guard_hold_ticks: int = 0
     guard_long_press: bool = False
     guard_hold_consumed: bool = False
+    hex_levels: tuple[int, ...] = (0,) * HEX_COUNT
+    hex_choice: HexChoiceSnapshot | None = None
+    kills: int = 0
+    hex_offers_given: int = 0
+    rng_state: int = HEX_RNG_SEED
+    exit_confirm_open: bool = False
+    exit_confirm_highlight: int = 0
 
     @property
     def players(self) -> tuple[PlayerSnapshot, PlayerSnapshot]:
@@ -283,3 +319,7 @@ class GameSnapshot:
     def upgrade_level(self, kind: UpgradeKind) -> int:
         """Return the bought level (0..3) of one catalogue upgrade."""
         return self.upgrade_levels[UPGRADE_INDEX[kind]]
+
+    def hex_level(self, kind: HexKind) -> int:
+        """Return the current level (0..3) of one Hex augmentation."""
+        return self.hex_levels[HEX_INDEX[kind]]

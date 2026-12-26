@@ -247,6 +247,193 @@ UPGRADE_INDEX = {kind: index for index, kind in enumerate(UPGRADE_KINDS)}
 UPGRADES_BY_KIND = {definition.kind: definition for definition in UPGRADES}
 
 
+class HexKind(Enum):
+    """One shared, kill-triggered Hex augmentation."""
+
+    CRIT_CHANCE = "crit_chance"
+    CRIT_DAMAGE = "crit_damage"
+    LUCK = "luck"
+    POWER = "power"
+    HASTE = "haste"
+    VITALITY = "vitality"
+    GIANT = "giant"
+    FIRE = "fire"
+    LIGHTNING = "lightning"
+    POISON = "poison"
+
+
+@dataclass(frozen=True, slots=True)
+class HexDefinition:
+    """The display entry for one Hex augmentation."""
+
+    kind: HexKind
+    name: str
+    tiers: tuple[str, str, str]
+
+
+HEXES: tuple[HexDefinition, ...] = (
+    HexDefinition(
+        HexKind.CRIT_CHANCE,
+        "暴击率",
+        ("暴击率 +8%", "暴击率 +16%", "暴击率 +24%"),
+    ),
+    HexDefinition(
+        HexKind.CRIT_DAMAGE,
+        "暴击伤害",
+        ("暴击伤害 ×1.75", "暴击伤害 ×2.00", "暴击伤害 ×2.25"),
+    ),
+    HexDefinition(
+        HexKind.LUCK,
+        "幸运",
+        (
+            "幸运 +1\n海克斯等级更易刷高",
+            "幸运 +2\n海克斯等级更易刷高",
+            "幸运 +3\n海克斯等级更易刷高",
+        ),
+    ),
+    HexDefinition(
+        HexKind.POWER,
+        "力量",
+        ("武器伤害 +10%", "武器伤害 +20%", "武器伤害 +30%"),
+    ),
+    HexDefinition(
+        HexKind.HASTE,
+        "迅捷",
+        ("武器攻速 +8%", "武器攻速 +16%", "武器攻速 +24%"),
+    ),
+    HexDefinition(
+        HexKind.VITALITY,
+        "生命上限",
+        ("两人生命上限 +20", "两人生命上限 +40", "两人生命上限 +60"),
+    ),
+    HexDefinition(
+        HexKind.GIANT,
+        "巨大化",
+        (
+            "近战距离 +10%\n弹丸体积 +4",
+            "近战距离 +20%\n弹丸体积 +8",
+            "近战距离 +30%\n弹丸体积 +12",
+        ),
+    ),
+    HexDefinition(
+        HexKind.FIRE,
+        "烈焰",
+        ("命中灼烧 4/秒，3 秒", "命中灼烧 6/秒，3 秒", "命中灼烧 8/秒，3 秒"),
+    ),
+    HexDefinition(
+        HexKind.LIGHTNING,
+        "雷霆",
+        (
+            "命中 15% 连锁 8 伤害\n至多 2 个其他敌人",
+            "命中 30% 连锁 14 伤害\n至多 2 个其他敌人",
+            "命中 45% 连锁 20 伤害\n至多 2 个其他敌人",
+        ),
+    ),
+    HexDefinition(
+        HexKind.POISON,
+        "剧毒",
+        ("中毒 2/秒 5 秒\n减速 8%", "中毒 3/秒 5 秒\n减速 16%", "中毒 4/秒 5 秒\n减速 24%"),
+    ),
+)
+
+HEX_MAX_LEVEL = 3
+HEX_COUNT = len(HEXES)
+HEX_KINDS = tuple(definition.kind for definition in HEXES)
+HEX_INDEX = {kind: index for index, kind in enumerate(HEX_KINDS)}
+HEXES_BY_KIND = {definition.kind: definition for definition in HEXES}
+
+# One Hex choice every 25 kills.  Bosses count as kills even though they do
+# not pay scrap, so a full ten-wave run can offer up to eleven choices.
+HEX_KILL_THRESHOLD = 25
+HEX_OFFER_COUNT = 3
+HEX_RNG_SEED = 0x9E3779B97F4A7C15
+
+HEX_CRIT_CHANCE_PER_LEVEL = 0.08
+HEX_CRIT_DAMAGE_BASE_MULTIPLIER = 1.5
+HEX_CRIT_DAMAGE_PER_LEVEL = 0.25
+HEX_POWER_PER_LEVEL = 0.10
+HEX_HASTE_FACTOR_PER_LEVEL = 0.92
+HEX_VITALITY_PER_LEVEL = 20
+HEX_GIANT_REACH_PER_LEVEL = 0.10
+HEX_GIANT_PROJECTILE_RADIUS_PER_LEVEL = 4.0
+HEX_FIRE_DPS = (4.0, 6.0, 8.0)
+HEX_FIRE_DURATION_TICKS = 180
+HEX_POISON_DPS = (2.0, 3.0, 4.0)
+HEX_POISON_DURATION_TICKS = 300
+HEX_POISON_SLOW = (0.08, 0.16, 0.24)
+HEX_LIGHTNING_CHANCE = (0.15, 0.30, 0.45)
+HEX_LIGHTNING_DAMAGE = (8.0, 14.0, 20.0)
+HEX_LIGHTNING_RADIUS = 180.0
+HEX_LIGHTNING_TARGETS = 2
+
+
+def _hex_level(level: int) -> int:
+    return max(0, min(level, HEX_MAX_LEVEL))
+
+
+def _hex_tier_value(table: tuple[float, ...], level: int) -> float:
+    level = _hex_level(level)
+    if level == 0:
+        return 0.0
+    return table[level - 1]
+
+
+def hex_crit_chance(level: int) -> float:
+    return HEX_CRIT_CHANCE_PER_LEVEL * _hex_level(level)
+
+
+def hex_crit_multiplier(level: int) -> float:
+    return HEX_CRIT_DAMAGE_BASE_MULTIPLIER + HEX_CRIT_DAMAGE_PER_LEVEL * _hex_level(
+        level
+    )
+
+
+def hex_power_multiplier(level: int) -> float:
+    return 1.0 + HEX_POWER_PER_LEVEL * _hex_level(level)
+
+
+def hex_haste_factor(level: int) -> float:
+    return HEX_HASTE_FACTOR_PER_LEVEL ** _hex_level(level)
+
+
+def hex_vitality_bonus(level: int) -> int:
+    return HEX_VITALITY_PER_LEVEL * _hex_level(level)
+
+
+def hex_giant_reach_multiplier(level: int) -> float:
+    return 1.0 + HEX_GIANT_REACH_PER_LEVEL * _hex_level(level)
+
+
+def hex_giant_projectile_radius(level: int) -> float:
+    return HEX_GIANT_PROJECTILE_RADIUS_PER_LEVEL * _hex_level(level)
+
+
+def hex_fire_dps(level: int) -> float:
+    return _hex_tier_value(HEX_FIRE_DPS, level)
+
+
+def hex_poison_dps(level: int) -> float:
+    return _hex_tier_value(HEX_POISON_DPS, level)
+
+
+def hex_poison_slow(level: int) -> float:
+    return _hex_tier_value(HEX_POISON_SLOW, level)
+
+
+def hex_lightning_chance(level: int) -> float:
+    return _hex_tier_value(HEX_LIGHTNING_CHANCE, level)
+
+
+def hex_lightning_damage(level: int) -> float:
+    return _hex_tier_value(HEX_LIGHTNING_DAMAGE, level)
+
+
+def hex_tier_weights(luck_level: int) -> tuple[int, int, int]:
+    """Tier-1/2/3 weights out of 100 for the current Luck level."""
+    luck = _hex_level(luck_level)
+    return (55 - 9 * luck, 32 + 2 * luck, 13 + 7 * luck)
+
+
 class WeaponKind(Enum):
     SWORD = "sword"
     AXE = "axe"
@@ -324,9 +511,34 @@ def guard_weapon_damage(weapon: WeaponDefinition, level: int) -> float:
     return weapon.damage * (1.0 + GUARD_SLASH_DAMAGE_BONUS * level)
 
 
-def guard_weapon_cooldown_ticks(weapon: WeaponDefinition, level: int) -> int:
-    """Attack cooldown of one guard weapon at an attack-speed level."""
-    return math.ceil(weapon.cooldown_ticks * (GUARD_ATTACK_COOLDOWN_FACTOR**level))
+def guard_weapon_cooldown_ticks(
+    weapon: WeaponDefinition, level: int, haste_level: int = 0
+) -> int:
+    """Attack cooldown of one guard weapon at an attack-speed and Haste level."""
+    return math.ceil(
+        weapon.cooldown_ticks
+        * (GUARD_ATTACK_COOLDOWN_FACTOR**level)
+        * hex_haste_factor(haste_level)
+    )
+
+
+def engineer_weapon_cooldown_ticks(
+    weapon: WeaponDefinition, haste_level: int = 0
+) -> int:
+    """Attack cooldown of one engineer weapon at a Haste level."""
+    return math.ceil(weapon.cooldown_ticks * hex_haste_factor(haste_level))
+
+
+def guard_weapon_reach(weapon: WeaponDefinition, giant_level: int = 0) -> float:
+    """Melee reach of one guard weapon after the Giant Hex."""
+    return weapon.reach * hex_giant_reach_multiplier(giant_level)
+
+
+def engineer_weapon_damage(
+    weapon: WeaponDefinition, power_level: int = 0
+) -> float:
+    """Damage of one engineer weapon after the Power Hex."""
+    return weapon.damage * hex_power_multiplier(power_level)
 
 
 def engineer_weapon_range(weapon: WeaponDefinition, level: int) -> float:

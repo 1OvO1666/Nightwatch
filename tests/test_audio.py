@@ -17,6 +17,8 @@ from nightwatch.core import (
     GameStarted,
     GameWon,
     GuardSlashed,
+    HexChosen,
+    HexKind,
     PlayerDowned,
     PlayerRevived,
     PulseFired,
@@ -93,6 +95,10 @@ def test_critical_domain_events_map_to_their_sound(event, expected: str) -> None
 
 def test_title_or_result_start_also_plays_the_wave_open_sound() -> None:
     assert event_sound_name(GameStarted()) == "wave"
+
+
+def test_choosing_a_hex_plays_the_upgrade_sound() -> None:
+    assert event_sound_name(HexChosen(HexKind.FIRE, 2)) == "upgrade"
 
 
 def test_events_without_a_sound_mapping_are_ignored() -> None:

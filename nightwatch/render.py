@@ -22,6 +22,7 @@ from .core import (
     FIELD_WIDTH,
     GameSnapshot,
     GeneratorSnapshot,
+    HexKind,
     Phase,
     PlacementFailure,
     PlayerSnapshot,
@@ -45,6 +46,10 @@ from .core.data import (
     CHARGER_CHARGE_TICKS,
     DOWNED_DURATION_TICKS,
     FIXED_FPS,
+    HEXES_BY_KIND,
+    HEX_KILL_THRESHOLD,
+    HEX_KINDS,
+    HEX_MAX_LEVEL,
     GUARD_ATTACK_HALF_ANGLE_DEGREES,
     GUARD_ATTACK_RANGE,
     GUARD_SHIELD_COOLDOWN_TICKS,
@@ -84,6 +89,13 @@ class SettingsView:
     esc_pauses: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class QuitConfirmView:
+    """Presentation state of the window-close confirmation."""
+
+    highlight: int = 0
+
+
 TITLE_CONTROLS = (
     ControlHint("Enter", "开始守夜 · 工程师脉冲 / 就绪 / 目录购买"),
     ControlHint("W A S D", "守卫移动 · 目录上下移动"),
@@ -93,9 +105,10 @@ TITLE_CONTROLS = (
     ControlHint("E", "短按开升级目录 · 按住救援 / 修理 · 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("Q / U", "守卫大招 / 工程师大招（冷却就绪后）"),
+    ControlHint("击杀 25", "弹出海克斯三选一：W/S 或 ↑/↓ 选择，空格 / Enter 确认，Esc 跳过"),
     ControlHint("1 2 3 / 7 8 9", "切换守卫 / 工程师武器"),
     ControlHint("P", "暂停 / 继续"),
-    ControlHint("Esc", "暂停（可在设置关闭）· 暂停或结算返回标题 · 目录中关闭"),
+    ControlHint("Esc", "暂停（可在设置关闭）· 暂停中退出需确认 · 目录中关闭"),
     ControlHint("M", "静音 / 取消静音（标题与暂停）"),
     ControlHint("F5 / F9", "快速存档 / 读档"),
     ControlHint("F11 / O", "全屏切换 / 设置（标题或暂停）"),
@@ -103,7 +116,7 @@ TITLE_CONTROLS = (
 
 PAUSE_CONTROLS = (
     ControlHint("P", "继续守夜"),
-    ControlHint("Esc", "返回标题"),
+    ControlHint("Esc", "退出游戏（确认后返回标题）"),
     ControlHint("M", "静音 / 取消静音"),
     ControlHint("Enter", "工程师脉冲 / 就绪 / 目录购买"),
     ControlHint("W A S D", "守卫移动 · 目录上下移动"),
@@ -113,6 +126,7 @@ PAUSE_CONTROLS = (
     ControlHint("E", "短按开升级目录 · 按住救援 / 修理 · 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("Q / U", "守卫大招 / 工程师大招（冷却就绪后）"),
+    ControlHint("海克斯", "击杀满 25 只后三选一 · 方向键选择 · 空格 / Enter 确认 · Esc 跳过"),
     ControlHint("1 2 3 / 7 8 9", "切换守卫 / 工程师武器"),
     ControlHint("F5 / F9", "快速存档 / 读档"),
     ControlHint("F11 / O", "全屏切换 / 设置"),
@@ -248,6 +262,40 @@ CATALOGUE_FEEDBACK_TEXT = (255, 176, 150)
 
 STATUS_CHIP_FILL = (8, 15, 30, 216)
 STATUS_CHIP_EDGE = (52, 76, 116)
+
+HEX_CARD_FILL = (17, 27, 50)
+HEX_CARD_HIGHLIGHT_FILL = (46, 38, 22)
+HEX_COLOURS = {
+    HexKind.CRIT_CHANCE: (255, 198, 98),
+    HexKind.CRIT_DAMAGE: (255, 150, 100),
+    HexKind.LUCK: (190, 220, 255),
+    HexKind.POWER: (255, 168, 118),
+    HexKind.HASTE: (140, 226, 255),
+    HexKind.VITALITY: (132, 228, 170),
+    HexKind.GIANT: (214, 188, 255),
+    HexKind.FIRE: (255, 138, 72),
+    HexKind.LIGHTNING: (150, 214, 255),
+    HexKind.POISON: (130, 226, 130),
+}
+HEX_SHORT_NAMES = {
+    HexKind.CRIT_CHANCE: "暴击",
+    HexKind.CRIT_DAMAGE: "暴伤",
+    HexKind.LUCK: "幸运",
+    HexKind.POWER: "力量",
+    HexKind.HASTE: "迅捷",
+    HexKind.VITALITY: "生命",
+    HexKind.GIANT: "巨大",
+    HexKind.FIRE: "烈焰",
+    HexKind.LIGHTNING: "雷霆",
+    HexKind.POISON: "剧毒",
+}
+HEX_ELEMENT_PALETTES = {
+    HexKind.FIRE: ((255, 130, 60), (255, 225, 150), (255, 180, 100)),
+    HexKind.LIGHTNING: ((120, 190, 255), (235, 250, 255), (170, 220, 255)),
+    HexKind.POISON: ((110, 210, 110), (215, 255, 200), (150, 235, 150)),
+}
+HEX_BURN_COLOUR = (255, 150, 60)
+HEX_POISON_COLOUR = (120, 230, 120)
 
 FACING_MARK = (252, 246, 228)
 
@@ -387,6 +435,22 @@ def _repair_target_info(
     return turret.position, turret.health, turret.max_health, "炮塔"
 
 
+def _weapon_element_palette(
+    snapshot: GameSnapshot,
+) -> tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]] | None:
+    """Pick the strongest weapon element palette for slash and projectile tint."""
+    best_kind: HexKind | None = None
+    best_level = 0
+    for kind in (HexKind.FIRE, HexKind.LIGHTNING, HexKind.POISON):
+        level = snapshot.hex_level(kind)
+        if level > best_level:
+            best_kind = kind
+            best_level = level
+    if best_kind is None:
+        return None
+    return HEX_ELEMENT_PALETTES[best_kind]
+
+
 # ---------------------------------------------------------------------------
 # Renderer
 # ---------------------------------------------------------------------------
@@ -410,6 +474,7 @@ class Renderer:
         *,
         muted: bool = False,
         settings: SettingsView | None = None,
+        quit_confirm: QuitConfirmView | None = None,
         notice: str | None = None,
     ) -> None:
         self._muted = muted
@@ -427,8 +492,17 @@ class Renderer:
                 self._draw_result_overlay(snapshot, victory=False)
             elif snapshot.phase is Phase.PAUSED:
                 self._draw_pause_overlay()
+                if snapshot.exit_confirm_open:
+                    self._draw_exit_confirm_overlay(snapshot)
+            if snapshot.hex_choice is not None and snapshot.phase in (
+                Phase.PLAYING,
+                Phase.INTERMISSION,
+            ):
+                self._draw_hex_choice_overlay(snapshot)
         if settings is not None:
             self._draw_settings_overlay(settings)
+        if quit_confirm is not None:
+            self._draw_quit_confirm_overlay(quit_confirm)
         if notice is not None:
             self._draw_notice(notice)
 
@@ -533,7 +607,7 @@ class Renderer:
         self._draw_control_rows(
             TITLE_CONTROLS,
             start_y=280.0,
-            row_height=29.0,
+            row_height=27.0,
             key_right=436.0,
             text_left=466.0,
             key_size=17,
@@ -608,6 +682,7 @@ class Renderer:
         shield_max_ticks = guard_shield_duration_ticks(
             snapshot.upgrade_level(UpgradeKind.GUARD_SHIELD_DURATION)
         )
+        element_palette = _weapon_element_palette(snapshot)
         self._draw_generator(snapshot.generator)
         for turret in snapshot.turrets:
             self._draw_turret(turret)
@@ -617,18 +692,20 @@ class Renderer:
             self._draw_enemy(enemy)
         if snapshot.boss is not None:
             self._draw_boss(snapshot.boss)
+            self._draw_enemy_status(snapshot.boss)
         for shot in snapshot.turret_shots:
             self._draw_turret_shot(shot)
         for projectile in snapshot.projectiles:
-            self._draw_projectile(projectile)
+            self._draw_projectile(projectile, element_palette)
         if snapshot.slash_effect is not None:
-            self._draw_slash_effect(snapshot.slash_effect)
+            self._draw_slash_effect(snapshot.slash_effect, element_palette)
         for effect in snapshot.effects:
             self._draw_effect(effect)
         for player in snapshot.players:
             self._draw_player(player, shield_max_ticks=shield_max_ticks)
         self._draw_repair_channels(snapshot)
         self._draw_hud(snapshot)
+        self._draw_hex_status(snapshot)
         self._draw_boss_bar(snapshot)
         self._draw_status_chips(snapshot)
         self._draw_placement_feedback(snapshot)
@@ -1059,7 +1136,14 @@ class Renderer:
         right = (base_x - px * spread, base_y - py * spread)
         pygame.draw.polygon(self.surface, FACING_MARK, [tip, left, right])
 
-    def _draw_slash_effect(self, effect: SlashEffectSnapshot) -> None:
+    def _draw_slash_effect(
+        self,
+        effect: SlashEffectSnapshot,
+        element_palette: tuple[
+            tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]
+        ]
+        | None = None,
+    ) -> None:
         """Draw the guard's fading fan, in the direction of the swing."""
         if effect.remaining_ticks <= 0:
             return
@@ -1070,6 +1154,9 @@ class Renderer:
             fill, edge, trail = SPEAR_FILL, SPEAR_EDGE, SPEAR_TRAIL
         else:
             fill, edge, trail = SLASH_FILL, SLASH_EDGE, SLASH_TRAIL
+        if element_palette is not None:
+            fill, edge, trail = element_palette
+        reach = effect.reach if effect.reach is not None else weapon.reach
         life = effect.remaining_ticks / GUARD_SLASH_EFFECT_TICKS
         fx, fy = effect.facing.x, effect.facing.y
         if fx == 0.0 and fy == 0.0:
@@ -1080,11 +1167,11 @@ class Renderer:
         # The blade sweeps outwards during the first half of the flash, then
         # the whole fan simply fades away.
         sweep = min(1.0, (1.0 - life) / 0.55)
-        radius = weapon.reach * (0.62 + 0.38 * sweep)
+        radius = reach * (0.62 + 0.38 * sweep)
         inner = max(24.0, radius - 30.0)
 
         pad = 8
-        half_size = int(math.ceil(weapon.reach)) + pad
+        half_size = int(math.ceil(reach)) + pad
         overlay = pygame.Surface((half_size * 2, half_size * 2), pygame.SRCALPHA)
         origin = half_size
         steps = 28
@@ -1272,6 +1359,40 @@ class Renderer:
                     ],
                     3,
                 )
+        elif effect.kind is EffectKind.CRIT:
+            reach = radius * (0.55 + 0.45 * age)
+            for index in range(10):
+                angle = index * math.tau / 10 + age * 0.9
+                outer = reach * (1.0 if index % 2 == 0 else 0.72)
+                pygame.draw.line(
+                    overlay,
+                    (255, 220, 120, alpha),
+                    point(angle, reach * 0.32),
+                    point(angle, outer),
+                    3,
+                )
+            pygame.draw.circle(
+                overlay,
+                (255, 246, 204, alpha),
+                origin,
+                max(1, round(radius * 0.20)),
+                width=2,
+            )
+        elif effect.kind is EffectKind.LIGHTNING:
+            for index in range(5):
+                angle = index * math.tau / 5 + age * 2.0
+                points = [origin]
+                for step in range(1, 4):
+                    offset_angle = angle + (0.26 if step % 2 else -0.26)
+                    points.append(
+                        point(offset_angle, radius * step / 3.0)
+                    )
+                pygame.draw.lines(
+                    overlay, (170, 230, 255, alpha), False, points, 2
+                )
+            pygame.draw.circle(
+                overlay, (240, 252, 255, alpha), origin, 3
+            )
         else:
             pygame.draw.circle(
                 overlay, (255, 240, 200, alpha), origin, round(radius * age), width=2
@@ -1294,6 +1415,49 @@ class Renderer:
             self._draw_bloater(enemy)
         elif enemy.kind is EnemyKind.BOSS:
             self._draw_boss(enemy)
+        self._draw_enemy_status(enemy)
+
+    def _draw_enemy_status(self, enemy: EnemySnapshot) -> None:
+        """Draw burn and poison markers around a debuffed enemy."""
+        cx = enemy.position.x
+        cy = enemy.position.y
+        r = enemy.radius
+        if enemy.burn_remaining_ticks > 0:
+            pygame.draw.circle(
+                self.surface,
+                HEX_BURN_COLOUR,
+                (round(cx), round(cy)),
+                max(2, round(r) + 5),
+                width=1,
+            )
+            for index in range(3):
+                angle = -math.pi / 2 + (index - 1) * 0.5
+                x = cx + math.cos(angle) * (r + 8.0)
+                y = cy + math.sin(angle) * (r + 8.0)
+                pygame.draw.circle(
+                    self.surface,
+                    HEX_BURN_COLOUR,
+                    (round(x), round(y)),
+                    3,
+                )
+        if enemy.poison_remaining_ticks > 0:
+            pygame.draw.circle(
+                self.surface,
+                HEX_POISON_COLOUR,
+                (round(cx), round(cy)),
+                max(2, round(r) + 8),
+                width=1,
+            )
+            for index in range(3):
+                angle = math.pi / 2 + (index - 1) * 0.5
+                x = cx + math.cos(angle) * (r + 10.0)
+                y = cy + math.sin(angle) * (r + 10.0)
+                pygame.draw.circle(
+                    self.surface,
+                    HEX_POISON_COLOUR,
+                    (round(x), round(y)),
+                    2,
+                )
 
     def _draw_boss(self, enemy: EnemySnapshot) -> None:
         cx = round(enemy.position.x)
@@ -1726,16 +1890,28 @@ class Renderer:
         self._text("!", 20, colour, (x, y), bold=True)
         self._text(label, 14, colour, (x, y + 24), bold=True)
 
-    def _draw_projectile(self, projectile: ProjectileSnapshot) -> None:
+    def _draw_projectile(
+        self,
+        projectile: ProjectileSnapshot,
+        element_palette: tuple[
+            tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]
+        ]
+        | None = None,
+    ) -> None:
         cx = round(projectile.position.x)
         cy = round(projectile.position.y)
         tail = (
             round(projectile.position.x - projectile.direction.x * 16),
             round(projectile.position.y - projectile.direction.y * 16),
         )
-        pygame.draw.line(self.surface, PROJECTILE_GLOW, tail, (cx, cy), width=3)
-        pygame.draw.circle(self.surface, PROJECTILE_GLOW, (cx, cy), 7)
-        pygame.draw.circle(self.surface, PROJECTILE_CORE, (cx, cy), 4)
+        if element_palette is not None:
+            glow, core, _ = element_palette
+        else:
+            glow, core = PROJECTILE_GLOW, PROJECTILE_CORE
+        radius = 7.0 + projectile.radius
+        pygame.draw.line(self.surface, glow, tail, (cx, cy), width=3)
+        pygame.draw.circle(self.surface, glow, (cx, cy), round(radius))
+        pygame.draw.circle(self.surface, core, (cx, cy), round(4.0 + projectile.radius * 0.6))
 
     # -- HUD ---------------------------------------------------------------
 
@@ -1825,6 +2001,43 @@ class Renderer:
         )
 
         self._text("P 暂停", 18, MUTED_TEXT, (width - 24.0, 696.0), anchor="midright")
+
+    def _draw_hex_status(self, snapshot: GameSnapshot) -> None:
+        """Bottom-left summary of owned Hexes and the next-kill progress."""
+        owned = [
+            f"{HEX_SHORT_NAMES[kind]}{snapshot.hex_level(kind)}"
+            for kind in HEX_KINDS
+            if snapshot.hex_level(kind) > 0
+        ]
+        owned_text = (
+            "海克斯  " + " · ".join(owned) if owned else "海克斯  暂无"
+        )
+        self._text(
+            owned_text,
+            15,
+            BODY_TEXT,
+            (20.0, 670.0),
+            anchor="midleft",
+        )
+        all_maxed = all(
+            snapshot.hex_level(kind) >= HEX_MAX_LEVEL for kind in HEX_KINDS
+        )
+        if all_maxed:
+            progress_text = f"海克斯已全部满级 · 击杀 {snapshot.kills}"
+        else:
+            next_kill = (snapshot.hex_offers_given + 1) * HEX_KILL_THRESHOLD
+            remaining = max(0, next_kill - snapshot.kills)
+            progress_text = (
+                f"幸运 Lv.{snapshot.hex_level(HexKind.LUCK)} · "
+                f"击杀 {snapshot.kills} · 下次海克斯还差 {remaining} 只"
+            )
+        self._text(
+            progress_text,
+            15,
+            MUTED_TEXT,
+            (20.0, 696.0),
+            anchor="midleft",
+        )
 
     def _draw_status_chip(
         self,
@@ -2225,6 +2438,215 @@ class Renderer:
         hint = pygame.Surface((width, height), pygame.SRCALPHA)
         pygame.draw.rect(hint, PANEL_GLOW, panel, width=1, border_radius=18)
         self.surface.blit(hint, (0, 0))
+
+    def _draw_choice_buttons(
+        self,
+        labels: tuple[str, ...],
+        highlight: int,
+        centre_x: float,
+        y: float,
+    ) -> None:
+        button_width = 170
+        gap = 30
+        total = len(labels) * button_width + (len(labels) - 1) * gap
+        left = centre_x - total / 2.0
+        for index, label in enumerate(labels):
+            rect = pygame.Rect(
+                round(left + index * (button_width + gap)),
+                round(y) - 24,
+                button_width,
+                48,
+            )
+            selected = index == highlight
+            fill = (
+                CATALOGUE_ROW_HIGHLIGHT_FILL if selected else PANEL_FILL
+            )
+            edge = (
+                CATALOGUE_ROW_HIGHLIGHT_EDGE if selected else PANEL_EDGE
+            )
+            pygame.draw.rect(self.surface, fill, rect, border_radius=12)
+            pygame.draw.rect(
+                self.surface,
+                edge,
+                rect,
+                width=3 if selected else 1,
+                border_radius=12,
+            )
+            self._text(
+                label,
+                20,
+                BODY_TEXT if selected else MUTED_TEXT,
+                rect.center,
+                bold=selected,
+            )
+
+    def _draw_exit_confirm_overlay(self, snapshot: GameSnapshot) -> None:
+        width, height = WINDOW_SIZE
+        veil = pygame.Surface((width, height), pygame.SRCALPHA)
+        veil.fill((3, 7, 17, 150))
+        self.surface.blit(veil, (0, 0))
+        panel = pygame.Rect(400, 230, 480, 260)
+        self._draw_panel(panel)
+        self._text("退出游戏", 34, ACCENT_GOLD, (640.0, 272.0), bold=True)
+        self._text("确定要退出当前这一局吗？", 20, BODY_TEXT, (640.0, 318.0))
+        self._text(
+            "当前进度不会自动保存，将返回标题。",
+            17,
+            MUTED_TEXT,
+            (640.0, 350.0),
+        )
+        self._draw_choice_buttons(
+            ("取消", "确认退出"),
+            snapshot.exit_confirm_highlight,
+            640.0,
+            406.0,
+        )
+        self._text(
+            "W/S 或 ↑/↓ 选择 · 空格 / Enter 确认 · Esc 取消",
+            15,
+            MUTED_TEXT,
+            (640.0, 462.0),
+        )
+
+    def _draw_quit_confirm_overlay(self, view: QuitConfirmView) -> None:
+        width, height = WINDOW_SIZE
+        veil = pygame.Surface((width, height), pygame.SRCALPHA)
+        veil.fill((3, 7, 17, 170))
+        self.surface.blit(veil, (0, 0))
+        panel = pygame.Rect(400, 230, 480, 260)
+        self._draw_panel(panel)
+        self._text("退出游戏", 34, ACCENT_GOLD, (640.0, 272.0), bold=True)
+        self._text("确定要退出游戏吗？", 20, BODY_TEXT, (640.0, 318.0))
+        self._text(
+            "当前这一局尚未结束，未存档的进度不会保留。",
+            17,
+            MUTED_TEXT,
+            (640.0, 350.0),
+        )
+        self._draw_choice_buttons(
+            ("取消", "确认退出"),
+            view.highlight,
+            640.0,
+            406.0,
+        )
+        self._text(
+            "W/S 或 ↑/↓ 选择 · 空格 / Enter 确认 · Esc 取消",
+            15,
+            MUTED_TEXT,
+            (640.0, 462.0),
+        )
+
+    def _draw_hex_choice_overlay(self, snapshot: GameSnapshot) -> None:
+        choice = snapshot.hex_choice
+        if choice is None:
+            return
+        width, height = WINDOW_SIZE
+        veil = pygame.Surface((width, height), pygame.SRCALPHA)
+        veil.fill((3, 7, 17, 205))
+        self.surface.blit(veil, (0, 0))
+
+        panel = pygame.Rect(80, 80, 1120, 560)
+        self._draw_panel(panel)
+        self._text(
+            "海克斯强化",
+            40,
+            ACCENT_GOLD,
+            (640.0, 122.0),
+            bold=True,
+        )
+        luck = snapshot.hex_level(HexKind.LUCK)
+        self._text(
+            f"已击杀 {snapshot.kills} 只怪物 · 幸运 Lv.{luck} · "
+            "幸运越高，刷出的海克斯等级越高",
+            17,
+            MUTED_TEXT,
+            (640.0, 162.0),
+        )
+
+        offers = choice.offers
+        count = len(offers)
+        card_width = 320
+        gap = 30
+        total = count * card_width + (count - 1) * gap
+        left = (width - total) / 2.0
+        top = 196
+        card_height = 300
+        highlight = choice.highlight % count if count else 0
+        for index, offer in enumerate(offers):
+            definition = HEXES_BY_KIND[offer.kind]
+            x = round(left + index * (card_width + gap))
+            rect = pygame.Rect(x, top, card_width, card_height)
+            selected = index == highlight
+            colour = HEX_COLOURS.get(offer.kind, ACCENT_BLUE)
+            fill = (
+                HEX_CARD_HIGHLIGHT_FILL if selected else HEX_CARD_FILL
+            )
+            pygame.draw.rect(self.surface, fill, rect, border_radius=16)
+            pygame.draw.rect(
+                self.surface,
+                colour if selected else PANEL_EDGE,
+                rect,
+                width=4 if selected else 2,
+                border_radius=16,
+            )
+            if selected:
+                glow = pygame.Surface(rect.size, pygame.SRCALPHA)
+                pygame.draw.rect(
+                    glow,
+                    (*colour, 28),
+                    glow.get_rect(),
+                    border_radius=16,
+                )
+                self.surface.blit(glow, rect.topleft)
+                pygame.draw.rect(
+                    self.surface,
+                    colour,
+                    rect,
+                    width=4,
+                    border_radius=16,
+                )
+            self._text(
+                definition.name,
+                30,
+                colour if selected else BODY_TEXT,
+                (rect.centerx, top + 48),
+                bold=True,
+            )
+            self._text(
+                f"等级 {offer.level} / {HEX_MAX_LEVEL}",
+                21,
+                ACCENT_GOLD,
+                (rect.centerx, top + 96),
+                bold=True,
+            )
+            current = snapshot.hex_level(offer.kind)
+            current_text = (
+                f"当前等级 {current}" if current > 0 else "尚未拥有"
+            )
+            self._text(
+                current_text,
+                16,
+                MUTED_TEXT,
+                (rect.centerx, top + 126),
+            )
+            lines = definition.tiers[offer.level - 1].split("\n")
+            y = top + 172
+            for line in lines:
+                self._text(line, 19, BODY_TEXT, (rect.centerx, y))
+                y += 30
+
+        self._text(
+            "模拟已暂停 · W/S 或 ↑/↓ 选择 · 空格 / Enter 确认 · Esc 跳过",
+            18,
+            BODY_TEXT,
+            (640.0, 552.0),
+        )
+        self._text(
+            "海克斯为全队共享，等级上限 3；幸运越高越容易刷出高等级",
+            15,
+            MUTED_TEXT,
+            (640.0, 588.0),
+        )
 
     def _draw_settings_overlay(self, view: SettingsView) -> None:
         width, height = WINDOW_SIZE

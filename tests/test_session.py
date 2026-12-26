@@ -242,7 +242,16 @@ def test_escape_from_pause_returns_to_a_clean_title_and_restart_has_no_old_state
     paused = session.step(InputFrame(pause_pressed=True)).snapshot
     assert paused.phase is Phase.PAUSED
 
-    result = session.step(InputFrame(cancel_pressed=True))
+    opened = session.step(InputFrame(cancel_pressed=True))
+    assert opened.snapshot.phase is Phase.PAUSED
+    assert opened.snapshot.exit_confirm_open is True
+    assert opened.snapshot.exit_confirm_highlight == 0
+    assert opened.events == ()
+
+    moved = session.step(InputFrame(menu_next_pressed=True))
+    assert moved.snapshot.exit_confirm_highlight == 1
+
+    result = session.step(InputFrame(confirm_pressed=True))
     assert result.snapshot.phase is Phase.TITLE
     assert result.snapshot == fresh_title
     assert result.events == (ReturnedToTitle(),)
@@ -263,6 +272,48 @@ def test_escape_from_pause_returns_to_a_clean_title_and_restart_has_no_old_state
     assert restarted.snapshot.engineer.position == fresh_title.engineer.position
     assert restarted.snapshot.guard.position != paused.guard.position
     assert restarted.events == (GameStarted(),)
+
+
+def test_exit_confirmation_can_be_cancelled_and_resumed_without_leaving() -> None:
+    session = start_session()
+    paused = session.step(InputFrame(pause_pressed=True)).snapshot
+    assert paused.phase is Phase.PAUSED
+
+    opened = session.step(InputFrame(cancel_pressed=True)).snapshot
+    assert opened.phase is Phase.PAUSED
+    assert opened.exit_confirm_open is True
+    assert opened.exit_confirm_highlight == 0
+
+    cancelled = session.step(InputFrame(confirm_pressed=True)).snapshot
+    assert cancelled.phase is Phase.PAUSED
+    assert cancelled.exit_confirm_open is False
+    assert cancelled.exit_confirm_highlight == 0
+
+    session.step(InputFrame(cancel_pressed=True))
+    escaped = session.step(InputFrame(cancel_pressed=True)).snapshot
+    assert escaped.phase is Phase.PAUSED
+    assert escaped.exit_confirm_open is False
+
+    session.step(InputFrame(cancel_pressed=True))
+    resumed_result = session.step(InputFrame(pause_pressed=True))
+    assert resumed_result.snapshot.phase is Phase.PLAYING
+    assert resumed_result.snapshot.exit_confirm_open is False
+    assert resumed_result.events == (GameResumed(),)
+
+
+def test_exit_confirmation_requires_choosing_the_confirm_button() -> None:
+    session = start_session()
+    session.step(InputFrame(pause_pressed=True))
+    session.step(InputFrame(cancel_pressed=True))
+
+    moved = session.step(InputFrame(menu_next_pressed=True)).snapshot
+    assert moved.exit_confirm_highlight == 1
+
+    result = session.step(
+        InputFrame(guard=PlayerInput(attack_pressed=True))
+    )
+    assert result.snapshot.phase is Phase.TITLE
+    assert result.events == (ReturnedToTitle(),)
 
 
 def test_snapshots_are_immutable_and_earlier_snapshots_do_not_change() -> None:
@@ -311,6 +362,10 @@ def test_identical_input_sequences_produce_identical_snapshots_and_events() -> N
         elif index == 165:
             frame = replace(frame, cancel_pressed=True)
         elif index == 170:
+            frame = replace(frame, menu_next_pressed=True)
+        elif index == 175:
+            frame = replace(frame, confirm_pressed=True)
+        elif index == 180:
             frame = replace(frame, confirm_pressed=True)
         frames.append(frame)
 
