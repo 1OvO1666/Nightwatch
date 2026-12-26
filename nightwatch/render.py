@@ -1,7 +1,8 @@
 """Procedural Pygame presentation for Nightwatch.
 
-The renderer only reads immutable snapshots. It owns no rules and never
-changes session state; every visible shape is drawn with Pygame primitives.
+The renderer only reads immutable snapshots and presentation-only UI state. It
+owns no rules and never changes session state; every visible shape is drawn
+with Pygame primitives.
 """
 
 from __future__ import annotations
@@ -63,6 +64,25 @@ from .core.data import (
     WEAPONS_BY_KIND,
     guard_shield_duration_ticks,
 )
+from .ui import (
+    ButtonAction,
+    ButtonList,
+    ButtonRect,
+    SETTINGS_ROW_LEFT,
+    SETTINGS_ROW_SPACING,
+    SETTINGS_ROW_TOP,
+    active_buttons,
+    button_rect,
+    exit_confirm_buttons,
+    hex_card_rects,
+    hex_choice_buttons,
+    pause_button,
+    pause_menu_buttons,
+    quit_app_buttons,
+    result_buttons,
+    settings_buttons,
+    title_buttons,
+)
 
 WINDOW_SIZE = (int(FIELD_WIDTH), int(FIELD_HEIGHT))
 
@@ -97,26 +117,26 @@ class QuitConfirmView:
 
 
 TITLE_CONTROLS = (
-    ControlHint("Enter", "开始守夜 · 工程师脉冲 / 就绪 / 目录购买"),
+    ControlHint("Enter", "开始游戏 · 工程师脉冲 / 就绪 / 目录购买"),
     ControlHint("W A S D", "守卫移动 · 目录上下移动"),
     ControlHint("空格", "守卫挥砍 / 就绪 / 目录购买"),
     ControlHint("方向键", "工程师移动 · 目录上下移动"),
     ControlHint("Shift", "守卫举盾（正面格挡）"),
-    ControlHint("E", "短按开升级目录 · 按住救援 / 修理 · 目录中关闭"),
-    ControlHint("R", "工程师在脚下放置炮塔"),
+    ControlHint("E", "短按目录 · 按住救援 / 修理 · 目录中关闭"),
+    ControlHint("R", "工程师脚下放置炮塔"),
     ControlHint("Q / U", "守卫大招 / 工程师大招（冷却就绪后）"),
-    ControlHint("击杀 25", "弹出海克斯三选一：W/S 或 ↑/↓ 选择，空格 / Enter 确认，Esc 跳过"),
+    ControlHint("击杀 25", "海克斯三选一 · 方向键选 · F 确认 · Esc 跳过"),
     ControlHint("1 2 3 / 7 8 9", "切换守卫 / 工程师武器"),
     ControlHint("P", "暂停 / 继续"),
-    ControlHint("Esc", "暂停（可在设置关闭）· 暂停中退出需确认 · 目录中关闭"),
+    ControlHint("Esc", "暂停（可关闭）· 退出需确认 · 目录中关闭"),
     ControlHint("M", "静音 / 取消静音（标题与暂停）"),
     ControlHint("F5 / F9", "快速存档 / 读档"),
-    ControlHint("F11 / O", "全屏切换 / 设置（标题或暂停）"),
+    ControlHint("F11 / O", "全屏 / 设置（标题或暂停）"),
 )
 
 PAUSE_CONTROLS = (
-    ControlHint("P", "继续守夜"),
-    ControlHint("Esc", "退出游戏（确认后返回标题）"),
+    ControlHint("P", "继续游戏"),
+    ControlHint("Esc", "返回标题（需确认）"),
     ControlHint("M", "静音 / 取消静音"),
     ControlHint("Enter", "工程师脉冲 / 就绪 / 目录购买"),
     ControlHint("W A S D", "守卫移动 · 目录上下移动"),
@@ -126,14 +146,14 @@ PAUSE_CONTROLS = (
     ControlHint("E", "短按开升级目录 · 按住救援 / 修理 · 目录中关闭"),
     ControlHint("R", "工程师在脚下放置炮塔"),
     ControlHint("Q / U", "守卫大招 / 工程师大招（冷却就绪后）"),
-    ControlHint("海克斯", "击杀满 25 只后三选一 · 方向键选择 · 空格 / Enter 确认 · Esc 跳过"),
+    ControlHint("海克斯", "击杀 25 只三选一 · F 确认 · 空格 / Enter 不确认"),
     ControlHint("1 2 3 / 7 8 9", "切换守卫 / 工程师武器"),
     ControlHint("F5 / F9", "快速存档 / 读档"),
     ControlHint("F11 / O", "全屏切换 / 设置"),
 )
 
 RESULT_CONTROLS = (
-    ControlHint("Enter", "开始新一局"),
+    ControlHint("Enter", "再来一局"),
     ControlHint("Esc", "返回标题"),
 )
 
@@ -157,6 +177,14 @@ ACCENT_BLUE = (130, 206, 255)
 KEY_PILL_FILL = (24, 38, 65)
 KEY_PILL_EDGE = (73, 102, 148)
 KEY_TEXT = (234, 244, 255)
+BUTTON_FILL = (21, 36, 64)
+BUTTON_HOVER_FILL = (34, 59, 99)
+BUTTON_EDGE = (75, 108, 158)
+BUTTON_HOVER_EDGE = ACCENT_BLUE
+BUTTON_PRIMARY_FILL = (232, 194, 100)
+BUTTON_PRIMARY_HOVER_FILL = (252, 222, 138)
+BUTTON_PRIMARY_EDGE = (255, 238, 184)
+BUTTON_PRIMARY_TEXT = (27, 26, 23)
 
 GUARD_BODY = (44, 137, 204)
 GUARD_OUTLINE = (166, 226, 255)
@@ -465,6 +493,7 @@ class Renderer:
         self._title_background = self._build_title_background()
         self._stage_background = self._build_stage_background()
         self._muted = False
+        self._hovered: ButtonAction | None = None
 
     # -- public API --------------------------------------------------------
 
@@ -476,8 +505,18 @@ class Renderer:
         settings: SettingsView | None = None,
         quit_confirm: QuitConfirmView | None = None,
         notice: str | None = None,
+        hovered: ButtonAction | None = None,
     ) -> None:
         self._muted = muted
+        visible_actions = {
+            button.action
+            for button in active_buttons(
+                snapshot,
+                settings_open=settings is not None,
+                quit_confirm_open=quit_confirm is not None,
+            )
+        }
+        self._hovered = hovered if hovered in visible_actions else None
         if snapshot.phase is Phase.TITLE:
             self._draw_title()
         else:
@@ -584,36 +623,86 @@ class Renderer:
     def _draw_title(self) -> None:
         self.surface.blit(self._title_background, (0, 0))
 
-        self._draw_player_shape(Role.GUARD, Vec2(178.0, 432.0), Vec2(1.0, 0.0), 34.0)
-        self._text("守卫", 22, GUARD_LABEL, (178.0, 486.0), anchor="midtop", bold=True)
-        self._draw_player_shape(Role.ENGINEER, Vec2(1102.0, 432.0), Vec2(-1.0, 0.0), 34.0)
-        self._text("工程师", 22, ENGINEER_LABEL, (1102.0, 486.0), anchor="midtop", bold=True)
+        self._draw_player_shape(Role.GUARD, Vec2(104.0, 232.0), Vec2(1.0, 0.0), 30.0)
+        self._text("守卫", 22, GUARD_LABEL, (104.0, 270.0), anchor="midtop", bold=True)
+        self._draw_player_shape(Role.ENGINEER, Vec2(1176.0, 232.0), Vec2(-1.0, 0.0), 30.0)
+        self._text(
+            "工程师",
+            22,
+            ENGINEER_LABEL,
+            (1176.0, 270.0),
+            anchor="midtop",
+            bold=True,
+        )
 
-        self._text(GAME_TITLE, 84, TITLE_GOLD, (640.0, 120.0), bold=True)
-        self._text(TITLE_SUBTITLE, 26, BODY_TEXT, (640.0, 193.0))
+        self._text(GAME_TITLE, 76, TITLE_GOLD, (640.0, 86.0), bold=True)
+        self._text(TITLE_SUBTITLE, 24, BODY_TEXT, (640.0, 146.0))
 
-        panel = pygame.Rect(230, 214, 820, 464)
+        buttons = title_buttons()
+        self._draw_button(
+            button_rect(buttons, ButtonAction.START_GAME),
+            "开始游戏",
+            action=ButtonAction.START_GAME,
+            primary=True,
+            font_size=30,
+            caption="点击按钮或按 Enter",
+        )
+        self._draw_button(
+            button_rect(buttons, ButtonAction.OPEN_SETTINGS),
+            "设置  O",
+            action=ButtonAction.OPEN_SETTINGS,
+            font_size=19,
+        )
+        self._draw_button(
+            button_rect(buttons, ButtonAction.TOGGLE_MUTE),
+            "已静音  M" if self._muted else "声音开启  M",
+            action=ButtonAction.TOGGLE_MUTE,
+            font_size=19,
+        )
+        self._draw_button(
+            button_rect(buttons, ButtonAction.EXIT_APP),
+            "退出游戏",
+            action=ButtonAction.EXIT_APP,
+            font_size=19,
+        )
+
+        panel = pygame.Rect(70, 386, 1140, 300)
         self._draw_panel(panel)
 
         self._text(
-            "完整键位",
-            22,
+            "键位速查",
+            21,
             ACCENT_GOLD,
-            (262.0, 248.0),
+            (96.0, 410.0),
             anchor="midleft",
             bold=True,
         )
-        self._draw_mute_status((1018.0, 248.0))
+        self._draw_mute_status((1184.0, 410.0))
         self._draw_control_rows(
-            TITLE_CONTROLS,
-            start_y=280.0,
-            row_height=27.0,
-            key_right=436.0,
-            text_left=466.0,
-            key_size=17,
-            action_size=18,
+            TITLE_CONTROLS[:8],
+            start_y=440.0,
+            row_height=30.0,
+            key_right=226.0,
+            text_left=250.0,
+            key_size=15,
+            action_size=16,
         )
-        self._text(TITLE_TAGLINE, 16, MUTED_TEXT, (640.0, 697.0))
+        self._draw_control_rows(
+            TITLE_CONTROLS[8:],
+            start_y=440.0,
+            row_height=30.0,
+            key_right=836.0,
+            text_left=860.0,
+            key_size=15,
+            action_size=16,
+        )
+        pygame.draw.line(self.surface, PANEL_EDGE, (586, 430), (586, 668))
+        self._text(
+            "鼠标左键可点击开始、暂停、退出等按钮 · 双人战斗仍用键盘",
+            13,
+            MUTED_TEXT,
+            (640.0, 703.0),
+        )
 
     def _draw_panel(self, rect: pygame.Rect) -> None:
         shadow = pygame.Rect(rect.x + 6, rect.y + 8, rect.width, rect.height)
@@ -622,6 +711,66 @@ class Renderer:
         self.surface.blit(shadow_surface, shadow.topleft)
         pygame.draw.rect(self.surface, PANEL_FILL, rect, border_radius=18)
         pygame.draw.rect(self.surface, PANEL_EDGE, rect, width=2, border_radius=18)
+
+    def _draw_button(
+        self,
+        rect: ButtonRect,
+        label: str,
+        *,
+        action: ButtonAction,
+        primary: bool = False,
+        selected: bool = False,
+        font_size: int = 20,
+        caption: str | None = None,
+    ) -> None:
+        """Draw one shared-layout button and its hover / selected styling."""
+        box = pygame.Rect(rect)
+        hovered = action is self._hovered
+        shadow = box.move(0, 4)
+        pygame.draw.rect(self.surface, (4, 8, 18), shadow, border_radius=14)
+        if primary:
+            fill = (
+                BUTTON_PRIMARY_HOVER_FILL if hovered else BUTTON_PRIMARY_FILL
+            )
+            edge = BUTTON_PRIMARY_EDGE if hovered else ACCENT_GOLD
+            text_colour = BUTTON_PRIMARY_TEXT
+            caption_colour = (83, 63, 25)
+        else:
+            if selected:
+                fill = CATALOGUE_ROW_HIGHLIGHT_FILL
+                edge = ACCENT_GOLD
+            elif hovered:
+                fill = BUTTON_HOVER_FILL
+                edge = BUTTON_HOVER_EDGE
+            else:
+                fill = BUTTON_FILL
+                edge = BUTTON_EDGE
+            text_colour = BODY_TEXT
+            caption_colour = MUTED_TEXT
+        pygame.draw.rect(self.surface, fill, box, border_radius=13)
+        pygame.draw.rect(
+            self.surface,
+            edge,
+            box,
+            width=3 if (hovered or selected) else 1,
+            border_radius=13,
+        )
+        label_y = box.centery - (8 if caption else 0)
+        self._text(
+            label,
+            font_size,
+            text_colour,
+            (box.centerx, label_y),
+            bold=True,
+        )
+        if caption:
+            self._text(
+                caption,
+                14,
+                caption_colour,
+                (box.centerx, box.centery + 19),
+                bold=True,
+            )
 
     def _draw_control_rows(
         self,
@@ -709,6 +858,17 @@ class Renderer:
         self._draw_boss_bar(snapshot)
         self._draw_status_chips(snapshot)
         self._draw_placement_feedback(snapshot)
+        if (
+            snapshot.phase in (Phase.PLAYING, Phase.INTERMISSION)
+            and snapshot.hex_choice is None
+        ):
+            pause = pause_button()
+            self._draw_button(
+                pause.rect,
+                "暂停  P",
+                action=pause.action,
+                font_size=16,
+            )
 
     def _draw_generator(self, generator: GeneratorSnapshot) -> None:
         cx = round(generator.position.x)
@@ -2000,8 +2160,6 @@ class Renderer:
             anchor="midright",
         )
 
-        self._text("P 暂停", 18, MUTED_TEXT, (width - 24.0, 696.0), anchor="midright")
-
     def _draw_hex_status(self, snapshot: GameSnapshot) -> None:
         """Bottom-left summary of owned Hexes and the next-kill progress."""
         owned = [
@@ -2193,7 +2351,7 @@ class Renderer:
         veil.fill((3, 7, 17, 196))
         self.surface.blit(veil, (0, 0))
 
-        panel = pygame.Rect(64, 80, 1152, 604)
+        panel = pygame.Rect(64, 80, 1152, 588)
         self._draw_panel(panel)
         self._text(
             "升级目录",
@@ -2401,7 +2559,26 @@ class Renderer:
             self._text(reason, 24, BODY_TEXT, (640.0, 276.0))
             summary = f"止步第 {snapshot.wave} 波 · 齿轮 {snapshot.scrap}"
         self._text(summary, 20, MUTED_TEXT, (640.0, 316.0))
-        self._draw_control_rows(RESULT_CONTROLS, start_y=382.0, row_height=48.0)
+        buttons = result_buttons()
+        self._draw_button(
+            button_rect(buttons, ButtonAction.RESULT_RETRY),
+            "再来一局  Enter",
+            action=ButtonAction.RESULT_RETRY,
+            primary=True,
+            font_size=22,
+        )
+        self._draw_button(
+            button_rect(buttons, ButtonAction.RESULT_TITLE),
+            "返回标题  Esc",
+            action=ButtonAction.RESULT_TITLE,
+            font_size=18,
+        )
+        self._text(
+            "也可以直接点击画面按钮",
+            15,
+            MUTED_TEXT,
+            (640.0, 524.0),
+        )
 
     def _draw_pause_overlay(self) -> None:
         width, height = WINDOW_SIZE
@@ -2409,30 +2586,72 @@ class Renderer:
         veil.fill((3, 7, 17, 176))
         self.surface.blit(veil, (0, 0))
 
-        panel = pygame.Rect(230, 70, 820, 620)
+        panel = pygame.Rect(100, 68, 1080, 574)
         self._draw_panel(panel)
-        self._text("已暂停", 52, TITLE_GOLD, (640.0, 112.0), bold=True)
+        self._text("已暂停", 46, TITLE_GOLD, (640.0, 104.0), bold=True)
         self._text(
-            "规则模拟已冻结 · 完整键位",
-            20,
+            "规则模拟已冻结 · 点击按钮或使用键位继续",
+            19,
             MUTED_TEXT,
-            (640.0, 156.0),
+            (640.0, 142.0),
         )
-        self._draw_mute_status((640.0, 184.0), anchor="center")
+        buttons = pause_menu_buttons()
+        labels = {
+            ButtonAction.RESUME: ("继续游戏  P", True),
+            ButtonAction.OPEN_SETTINGS: ("设置  O", False),
+            ButtonAction.TOGGLE_MUTE: (
+                "静音：开  M" if self._muted else "静音：关  M",
+                False,
+            ),
+            ButtonAction.RETURN_TO_TITLE: ("返回标题", False),
+            ButtonAction.EXIT_APP: ("退出游戏", False),
+        }
+        for button in buttons:
+            label, primary = labels[button.action]
+            self._draw_button(
+                button.rect,
+                label,
+                action=button.action,
+                primary=primary,
+                font_size=18,
+            )
+        pygame.draw.line(self.surface, PANEL_EDGE, (142, 232), (1138, 232))
         self._draw_control_rows(
-            PAUSE_CONTROLS,
-            start_y=222.0,
-            row_height=30.0,
-            key_right=436.0,
-            text_left=466.0,
-            key_size=17,
-            action_size=18,
+            PAUSE_CONTROLS[:8],
+            start_y=260.0,
+            row_height=31.0,
+            key_right=250.0,
+            text_left=274.0,
+            key_size=15,
+            action_size=16,
+        )
+        self._draw_control_rows(
+            PAUSE_CONTROLS[8:],
+            start_y=260.0,
+            row_height=31.0,
+            key_right=764.0,
+            text_left=788.0,
+            key_size=15,
+            action_size=16,
+        )
+        pygame.draw.line(self.surface, PANEL_EDGE, (676, 238), (676, 492))
+        self._text(
+            "海克斯确认只接受 F 或「确认选择」按钮；空格与 Enter 不会确认。",
+            16,
+            BODY_TEXT,
+            (640.0, 534.0),
         )
         self._text(
-            "静音只在本次运行内保持，不写入设置文件",
+            "「返回标题」会先询问确认；「退出游戏」会关闭应用并再次询问。",
             15,
             MUTED_TEXT,
-            (640.0, 656.0),
+            (640.0, 564.0),
+        )
+        self._text(
+            "静音只在本次运行内保持，不写入设置文件。",
+            15,
+            MUTED_TEXT,
+            (640.0, 596.0),
         )
 
         hint = pygame.Surface((width, height), pygame.SRCALPHA)
@@ -2441,43 +2660,17 @@ class Renderer:
 
     def _draw_choice_buttons(
         self,
+        buttons: ButtonList,
         labels: tuple[str, ...],
         highlight: int,
-        centre_x: float,
-        y: float,
     ) -> None:
-        button_width = 170
-        gap = 30
-        total = len(labels) * button_width + (len(labels) - 1) * gap
-        left = centre_x - total / 2.0
-        for index, label in enumerate(labels):
-            rect = pygame.Rect(
-                round(left + index * (button_width + gap)),
-                round(y) - 24,
-                button_width,
-                48,
-            )
-            selected = index == highlight
-            fill = (
-                CATALOGUE_ROW_HIGHLIGHT_FILL if selected else PANEL_FILL
-            )
-            edge = (
-                CATALOGUE_ROW_HIGHLIGHT_EDGE if selected else PANEL_EDGE
-            )
-            pygame.draw.rect(self.surface, fill, rect, border_radius=12)
-            pygame.draw.rect(
-                self.surface,
-                edge,
-                rect,
-                width=3 if selected else 1,
-                border_radius=12,
-            )
-            self._text(
+        for index, (button, label) in enumerate(zip(buttons, labels)):
+            self._draw_button(
+                button.rect,
                 label,
-                20,
-                BODY_TEXT if selected else MUTED_TEXT,
-                rect.center,
-                bold=selected,
+                action=button.action,
+                selected=index == highlight,
+                font_size=20,
             )
 
     def _draw_exit_confirm_overlay(self, snapshot: GameSnapshot) -> None:
@@ -2496,16 +2689,15 @@ class Renderer:
             (640.0, 350.0),
         )
         self._draw_choice_buttons(
+            exit_confirm_buttons(),
             ("取消", "确认退出"),
             snapshot.exit_confirm_highlight,
-            640.0,
-            406.0,
         )
         self._text(
-            "W/S 或 ↑/↓ 选择 · 空格 / Enter 确认 · Esc 取消",
-            15,
+            "W/S 或 ↑/↓ 选择 · Enter 确认 · Esc 取消 · 也可点击",
+            14,
             MUTED_TEXT,
-            (640.0, 462.0),
+            (640.0, 470.0),
         )
 
     def _draw_quit_confirm_overlay(self, view: QuitConfirmView) -> None:
@@ -2524,16 +2716,15 @@ class Renderer:
             (640.0, 350.0),
         )
         self._draw_choice_buttons(
+            quit_app_buttons(),
             ("取消", "确认退出"),
             view.highlight,
-            640.0,
-            406.0,
         )
         self._text(
-            "W/S 或 ↑/↓ 选择 · 空格 / Enter 确认 · Esc 取消",
-            15,
+            "W/S 或 ↑/↓ 选择 · Enter 确认 · Esc 取消 · 也可点击",
+            14,
             MUTED_TEXT,
-            (640.0, 462.0),
+            (640.0, 470.0),
         )
 
     def _draw_hex_choice_overlay(self, snapshot: GameSnapshot) -> None:
@@ -2545,13 +2736,13 @@ class Renderer:
         veil.fill((3, 7, 17, 205))
         self.surface.blit(veil, (0, 0))
 
-        panel = pygame.Rect(80, 80, 1120, 560)
+        panel = pygame.Rect(80, 64, 1120, 592)
         self._draw_panel(panel)
         self._text(
             "海克斯强化",
             40,
             ACCENT_GOLD,
-            (640.0, 122.0),
+            (640.0, 102.0),
             bold=True,
         )
         luck = snapshot.hex_level(HexKind.LUCK)
@@ -2560,33 +2751,33 @@ class Renderer:
             "幸运越高，刷出的海克斯等级越高",
             17,
             MUTED_TEXT,
-            (640.0, 162.0),
+            (640.0, 140.0),
         )
 
         offers = choice.offers
         count = len(offers)
-        card_width = 320
-        gap = 30
-        total = count * card_width + (count - 1) * gap
-        left = (width - total) / 2.0
-        top = 196
-        card_height = 300
+        buttons = hex_choice_buttons(choice)
+        card_buttons = buttons[:-2]
         highlight = choice.highlight % count if count else 0
-        for index, offer in enumerate(offers):
+        for index, (offer, card_rect) in enumerate(
+            zip(offers, hex_card_rects(count))
+        ):
             definition = HEXES_BY_KIND[offer.kind]
-            x = round(left + index * (card_width + gap))
-            rect = pygame.Rect(x, top, card_width, card_height)
+            rect = pygame.Rect(card_rect)
             selected = index == highlight
+            hovered = card_buttons[index].action is self._hovered
             colour = HEX_COLOURS.get(offer.kind, ACCENT_BLUE)
             fill = (
                 HEX_CARD_HIGHLIGHT_FILL if selected else HEX_CARD_FILL
             )
+            if hovered and not selected:
+                fill = (25, 43, 73)
             pygame.draw.rect(self.surface, fill, rect, border_radius=16)
             pygame.draw.rect(
                 self.surface,
-                colour if selected else PANEL_EDGE,
+                colour if (selected or hovered) else PANEL_EDGE,
                 rect,
-                width=4 if selected else 2,
+                width=4 if selected else (3 if hovered else 2),
                 border_radius=16,
             )
             if selected:
@@ -2609,14 +2800,14 @@ class Renderer:
                 definition.name,
                 30,
                 colour if selected else BODY_TEXT,
-                (rect.centerx, top + 48),
+                (rect.centerx, rect.top + 48),
                 bold=True,
             )
             self._text(
                 f"等级 {offer.level} / {HEX_MAX_LEVEL}",
                 21,
                 ACCENT_GOLD,
-                (rect.centerx, top + 96),
+                (rect.centerx, rect.top + 96),
                 bold=True,
             )
             current = snapshot.hex_level(offer.kind)
@@ -2627,25 +2818,52 @@ class Renderer:
                 current_text,
                 16,
                 MUTED_TEXT,
-                (rect.centerx, top + 126),
+                (rect.centerx, rect.top + 126),
             )
             lines = definition.tiers[offer.level - 1].split("\n")
-            y = top + 172
+            y = rect.top + 172
             for line in lines:
                 self._text(line, 19, BODY_TEXT, (rect.centerx, y))
                 y += 30
+            self._text(
+                "已选中 · 请确认" if selected else "点击选择",
+                14,
+                colour if selected else MUTED_TEXT,
+                (rect.centerx, rect.bottom - 20),
+                bold=selected,
+            )
 
-        self._text(
-            "模拟已暂停 · W/S 或 ↑/↓ 选择 · 空格 / Enter 确认 · Esc 跳过",
-            18,
-            BODY_TEXT,
-            (640.0, 552.0),
+        self._draw_button(
+            button_rect(buttons, ButtonAction.HEX_SKIP),
+            "跳过  Esc",
+            action=ButtonAction.HEX_SKIP,
+            font_size=18,
+        )
+        self._draw_button(
+            button_rect(buttons, ButtonAction.HEX_CONFIRM),
+            "确认选择  F",
+            action=ButtonAction.HEX_CONFIRM,
+            primary=True,
+            font_size=23,
         )
         self._text(
-            "海克斯为全队共享，等级上限 3；幸运越高越容易刷出高等级",
-            15,
+            "W/S 或 ↑/↓ 切换 · 点击卡片选择 · 点击「确认选择」或按 F 生效",
+            17,
+            BODY_TEXT,
+            (640.0, 574.0),
+        )
+        self._text(
+            "空格和 Enter 不会确认海克斯，避免战斗中误触直接选择",
+            16,
+            WARNING_COLOUR,
+            (640.0, 600.0),
+            bold=True,
+        )
+        self._text(
+            "模拟已暂停 · 全队共享 · 等级上限 3 · 幸运越高越容易刷出高等级",
+            14,
             MUTED_TEXT,
-            (640.0, 588.0),
+            (640.0, 628.0),
         )
 
     def _draw_settings_overlay(self, view: SettingsView) -> None:
@@ -2663,44 +2881,52 @@ class Renderer:
             ("Esc 暂停", "开" if view.esc_pauses else "关"),
             ("返回", ""),
         )
-        for index, (label, value) in enumerate(rows):
-            y = 316.0 + index * 44.0
-            row = pygame.Rect(432, round(y) - 18, 416, 36)
-            if index == view.index:
+        buttons = settings_buttons()
+        for index, ((label, value), button) in enumerate(zip(rows, buttons)):
+            y = SETTINGS_ROW_TOP + index * SETTINGS_ROW_SPACING
+            row = pygame.Rect(button.rect)
+            selected = index == view.index
+            hovered = button.action is self._hovered
+            if selected or hovered:
+                row_fill = (
+                    CATALOGUE_ROW_HIGHLIGHT_FILL
+                    if selected
+                    else BUTTON_HOVER_FILL
+                )
                 pygame.draw.rect(
                     self.surface,
-                    CATALOGUE_ROW_HIGHLIGHT_FILL,
+                    row_fill,
                     row,
                     border_radius=8,
                 )
                 pygame.draw.rect(
                     self.surface,
-                    CATALOGUE_ROW_HIGHLIGHT_EDGE,
+                    CATALOGUE_ROW_HIGHLIGHT_EDGE if selected else ACCENT_BLUE,
                     row,
-                    width=2,
+                    width=2 if selected else 1,
                     border_radius=8,
                 )
             self._text(
                 label,
                 20,
                 BODY_TEXT,
-                (456.0, y),
+                (SETTINGS_ROW_LEFT + 24.0, y),
                 anchor="midleft",
-                bold=index == view.index,
+                bold=selected or hovered,
             )
             if value:
                 self._text(
                     value,
                     20,
                     ACCENT_GOLD,
-                    (824.0, y),
+                    (SETTINGS_ROW_LEFT + 392.0, y),
                     anchor="midright",
                     bold=True,
                 )
 
         self._text(
-            "W/S 或 ↑/↓ 选择 · 空格 / Enter 切换 / 确认 · Esc 或 O 返回",
-            15,
+            "W/S 或 ↑/↓ 选择 · 空格 / Enter 或点击切换 · Esc / O 返回",
+            14,
             MUTED_TEXT,
             (640.0, 478.0),
         )

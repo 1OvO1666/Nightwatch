@@ -69,7 +69,17 @@ class GameSession:
                 events.extend(world_events)
         elif snapshot.phase is Phase.PAUSED:
             if snapshot.exit_confirm_open:
-                if frame.cancel_pressed:
+                if frame.exit_confirm_choice in (0, 1):
+                    if frame.exit_confirm_choice == 1:
+                        snapshot = initial_snapshot()
+                        events.append(ReturnedToTitle())
+                    else:
+                        snapshot = replace(
+                            snapshot,
+                            exit_confirm_open=False,
+                            exit_confirm_highlight=0,
+                        )
+                elif frame.cancel_pressed:
                     snapshot = replace(
                         snapshot,
                         exit_confirm_open=False,

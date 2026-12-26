@@ -138,6 +138,31 @@ def test_m_maps_to_a_single_step_mute_edge() -> None:
     assert following.mute_pressed is False
 
 
+def test_f_is_the_only_dedicated_hex_confirm_key() -> None:
+    keyboard = KeyboardInput()
+    press(
+        keyboard,
+        pygame.K_SPACE,
+        pygame.K_RETURN,
+        pygame.K_KP_ENTER,
+        pygame.K_f,
+    )
+    frame = keyboard.consume_frame(held(pygame.K_SPACE, pygame.K_RETURN))
+
+    assert frame.hex_confirm_pressed is True
+    assert frame.confirm_pressed is True
+    assert frame.engineer.attack_pressed is True
+    assert frame.guard.attack_pressed is True
+
+    following = keyboard.consume_frame(held())
+    assert following.hex_confirm_pressed is False
+
+    for key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
+        combat_only = KeyboardInput()
+        press(combat_only, key)
+        assert combat_only.consume_frame(held()).hex_confirm_pressed is False
+
+
 def test_escape_is_also_a_pause_edge_only_when_the_setting_is_on() -> None:
     keyboard = KeyboardInput()
     press(keyboard, pygame.K_ESCAPE)

@@ -318,6 +318,8 @@ def _advance_hex_choice(
         return replace(snapshot, hex_choice=None)
     count = len(choice.offers)
     highlight = choice.highlight % count
+    if frame.hex_select is not None and 0 <= frame.hex_select < count:
+        highlight = frame.hex_select
     if frame.menu_previous_pressed:
         highlight = (highlight - 1) % count
     if frame.menu_next_pressed:
@@ -328,11 +330,10 @@ def _advance_hex_choice(
     if frame.cancel_pressed:
         events.append(HexChoiceSkipped())
         return replace(snapshot, hex_choice=None)
-    if (
-        frame.confirm_pressed
-        or frame.guard.attack_pressed
-        or frame.engineer.attack_pressed
-    ):
+    # Space and Enter are the two players' combat / ready keys.  They must not
+    # turn a mid-fight Hex prompt into an accidental choice, so confirmation
+    # has its own F-key / on-screen-button edge.
+    if frame.hex_confirm_pressed:
         offer = choice.offers[highlight]
         snapshot, level = _apply_hex_offer(snapshot, offer)
         events.append(HexChosen(offer.kind, level))

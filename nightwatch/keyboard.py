@@ -39,6 +39,7 @@ class _PendingEdges:
     engineer_ultimate: bool = False
     guard_weapon: int | None = None
     engineer_weapon: int | None = None
+    hex_confirm: bool = False
 
 
 _FALSE_EDGES = _PendingEdges()
@@ -85,6 +86,8 @@ class KeyboardInput:
             pending.guard_ultimate = True
         elif key == pygame.K_u:
             pending.engineer_ultimate = True
+        elif key == pygame.K_f:
+            pending.hex_confirm = True
         elif pygame.K_1 <= key <= pygame.K_3:
             pending.guard_weapon = key - pygame.K_1
         elif pygame.K_7 <= key <= pygame.K_9:
@@ -146,4 +149,5 @@ class KeyboardInput:
             mute_pressed=edges.mute,
             menu_previous_pressed=edges.menu_previous,
             menu_next_pressed=edges.menu_next,
+            hex_confirm_pressed=edges.hex_confirm,
         )

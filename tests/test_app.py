@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -7,12 +8,38 @@ import pygame
 
 from nightwatch.audio import AudioPlayer, SOUND_NAMES
 from nightwatch.app import FPS, GameApp
-from nightwatch.core import FIXED_DT, Phase
+from nightwatch.core import (
+    FIXED_DT,
+    GameSession,
+    HexChoiceSnapshot,
+    HexKind,
+    HexOfferSnapshot,
+    Phase,
+)
 from nightwatch.savegame import load_snapshot
+from nightwatch.ui import ButtonAction, active_buttons
 
 
 def post_key(key: int) -> None:
     pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+
+
+def click_button(app: GameApp, action: ButtonAction) -> None:
+    buttons = active_buttons(
+        app.session.snapshot,
+        settings_open=app.settings_open,
+        quit_confirm_open=app.quit_confirm_open,
+    )
+    button = next(button for button in buttons if button.action is action)
+    x, y, width, height = button.rect
+    position = (x + width // 2, y + height // 2)
+    pygame.event.post(
+        pygame.event.Event(pygame.MOUSEMOTION, pos=position, rel=(0, 0))
+    )
+    pygame.event.post(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=position, button=1)
+    )
+    app.pump_events()
 
 
 class FakeSound:
@@ -456,5 +483,163 @@ def test_f9_with_a_broken_save_shows_a_notice_instead_of_crashing(tmp_path) -> N
 
         assert app.session.snapshot == before
         assert app._notice == "存档无法读取"
+    finally:
+        pygame.quit()
+
+
+def test_mouse_buttons_start_pause_resume_and_return_to_title_through_confirm() -> None:
+    app = GameApp()
+    try:
+        assert app.session.snapshot.phase is Phase.TITLE
+        click_button(app, ButtonAction.START_GAME)
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+        assert app.session.snapshot.wave == 1
+
+        click_button(app, ButtonAction.PAUSE)
+        app.advance(FIXED_DT)
+        paused = app.session.snapshot
+        assert paused.phase is Phase.PAUSED
+        app.advance(FIXED_DT * 3)
+        assert app.session.snapshot == paused
+
+        click_button(app, ButtonAction.RESUME)
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PLAYING
+
+        click_button(app, ButtonAction.PAUSE)
+        app.advance(FIXED_DT)
+        click_button(app, ButtonAction.RETURN_TO_TITLE)
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.exit_confirm_open is True
+
+        click_button(app, ButtonAction.EXIT_CONFIRM_CANCEL)
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.PAUSED
+        assert app.session.snapshot.exit_confirm_open is False
+
+        click_button(app, ButtonAction.RETURN_TO_TITLE)
+        app.advance(FIXED_DT)
+        click_button(app, ButtonAction.EXIT_CONFIRM_ACCEPT)
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.phase is Phase.TITLE
+    finally:
+        pygame.quit()
+
+
+def test_mouse_title_buttons_open_settings_toggle_mute_and_exit() -> None:
+    app = GameApp()
+    try:
+        title = app.session.snapshot
+        click_button(app, ButtonAction.TOGGLE_MUTE)
+        assert app.audio.muted is True
+        assert app.session.snapshot == title
+
+        click_button(app, ButtonAction.OPEN_SETTINGS)
+        assert app.settings_open is True
+        assert app.settings_index == 0
+
+        click_button(app, ButtonAction.SETTINGS_ESC_PAUSE)
+        assert app.esc_pauses is False
+        assert app.keyboard.esc_pauses is False
+        click_button(app, ButtonAction.SETTINGS_ESC_PAUSE)
+        assert app.esc_pauses is True
+
+        click_button(app, ButtonAction.SETTINGS_BACK)
+        assert app.settings_open is False
+
+        click_button(app, ButtonAction.EXIT_APP)
+        assert app._running is False
+        assert app.quit_confirm_open is False
+    finally:
+        pygame.quit()
+
+
+def test_mouse_pause_exit_button_asks_for_confirmation_and_can_close_the_app() -> None:
+    app = GameApp()
+    try:
+        click_button(app, ButtonAction.START_GAME)
+        app.advance(FIXED_DT)
+        click_button(app, ButtonAction.PAUSE)
+        app.advance(FIXED_DT)
+
+        click_button(app, ButtonAction.EXIT_APP)
+        assert app.quit_confirm_open is True
+        assert app._running is True
+        assert app.session.snapshot.phase is Phase.PAUSED
+
+        click_button(app, ButtonAction.QUIT_APP_CANCEL)
+        assert app.quit_confirm_open is False
+        assert app._running is True
+        assert app.session.snapshot.phase is Phase.PAUSED
+
+        click_button(app, ButtonAction.EXIT_APP)
+        assert app.quit_confirm_open is True
+        click_button(app, ButtonAction.QUIT_APP_ACCEPT)
+        assert app._running is False
+    finally:
+        pygame.quit()
+
+
+def test_mouse_selects_and_confirms_a_hex_while_space_and_enter_do_nothing() -> None:
+    app = GameApp()
+    try:
+        click_button(app, ButtonAction.START_GAME)
+        app.advance(FIXED_DT)
+        choice = HexChoiceSnapshot(
+            offers=(
+                HexOfferSnapshot(HexKind.POWER, 1),
+                HexOfferSnapshot(HexKind.HASTE, 2),
+                HexOfferSnapshot(HexKind.LUCK, 3),
+            ),
+            highlight=0,
+        )
+        app.session = GameSession.restore(
+            replace(app.session.snapshot, hex_choice=choice, kills=25)
+        )
+        frozen_tick = app.session.snapshot.tick
+        assert ButtonAction.PAUSE not in {
+            button.action
+            for button in active_buttons(app.session.snapshot)
+        }
+
+        click_button(app, ButtonAction.HEX_CARD_2)
+        app.advance(FIXED_DT)
+        selected = app.session.snapshot
+        assert selected.hex_choice is not None
+        assert selected.hex_choice.highlight == 2
+        assert selected.tick == frozen_tick
+
+        post_key(pygame.K_SPACE)
+        post_key(pygame.K_RETURN)
+        app.pump_events()
+        app.advance(FIXED_DT * 2)
+        ignored = app.session.snapshot
+        assert ignored.hex_choice is not None
+        assert ignored.hex_levels == selected.hex_levels
+        assert ignored.tick == frozen_tick
+
+        click_button(app, ButtonAction.HEX_CONFIRM)
+        app.advance(FIXED_DT)
+        chosen = app.session.snapshot
+        assert chosen.hex_choice is None
+        assert chosen.hex_level(HexKind.LUCK) == 3
+        assert chosen.hex_level(HexKind.POWER) == 0
+
+        # The dedicated F key is still a keyboard path to the same button.
+        app.session = GameSession.restore(
+            replace(
+                chosen,
+                hex_choice=HexChoiceSnapshot(
+                    offers=(HexOfferSnapshot(HexKind.POWER, 1),),
+                    highlight=0,
+                ),
+            )
+        )
+        post_key(pygame.K_f)
+        app.pump_events()
+        app.advance(FIXED_DT)
+        assert app.session.snapshot.hex_choice is None
+        assert app.session.snapshot.hex_level(HexKind.POWER) == 1
     finally:
         pygame.quit()

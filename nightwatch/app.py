@@ -1,7 +1,8 @@
 """The Pygame application shell.
 
-It collects keyboard input, drives :class:`GameSession` at a fixed 60 Hz with
-an accumulator, and hands immutable snapshots to the procedural renderer.
+It collects keyboard and pointer input, drives :class:`GameSession` at a fixed
+60 Hz with an accumulator, and hands immutable snapshots to the procedural
+renderer.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ import pygame
 
 from .audio import AudioPlayer
 from .core import FIXED_DT, GameSession, InputFrame, Phase
+from .core.input import combine_input_frames
 from .keyboard import KeyboardInput
+from .mouse import PointerInput
 from .render import (
     GAME_TITLE,
     QuitConfirmView,
@@ -22,6 +25,7 @@ from .render import (
     SettingsView,
 )
 from .savegame import default_save_path, load_snapshot, save_snapshot
+from .ui import ButtonAction, active_buttons
 
 FPS = 60
 MAX_FRAME_SECONDS = 0.25
@@ -55,6 +59,7 @@ class GameApp:
         self.session = GameSession()
         self.esc_pauses = True
         self.keyboard = KeyboardInput(esc_pauses=self.esc_pauses)
+        self.pointer = PointerInput()
         self.renderer = Renderer(self.screen)
         self.audio = AudioPlayer()
         self.fullscreen = False
@@ -100,16 +105,19 @@ class GameApp:
         elif key in (pygame.K_s, pygame.K_DOWN):
             self.settings_index = (self.settings_index + 1) % SETTINGS_ROW_COUNT
         elif key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
-            if self.settings_index == 0:
-                self.set_fullscreen(not self.fullscreen)
-            elif self.settings_index == 1:
-                self.esc_pauses = not self.esc_pauses
-                self.keyboard.esc_pauses = self.esc_pauses
-                self._set_notice(
-                    "Esc 暂停：开启" if self.esc_pauses else "Esc 暂停：关闭"
-                )
-            else:
-                self.settings_open = False
+            self._activate_settings_row(self.settings_index)
+
+    def _activate_settings_row(self, index: int) -> None:
+        if index == 0:
+            self.set_fullscreen(not self.fullscreen)
+        elif index == 1:
+            self.esc_pauses = not self.esc_pauses
+            self.keyboard.esc_pauses = self.esc_pauses
+            self._set_notice(
+                "Esc 暂停：开启" if self.esc_pauses else "Esc 暂停：关闭"
+            )
+        else:
+            self.settings_open = False
 
     # -- save / load -------------------------------------------------------
 
@@ -142,7 +150,48 @@ class GameApp:
         self.settings_open = False
         self._accumulator = 0.0
         self.keyboard = KeyboardInput(esc_pauses=self.esc_pauses)
+        self.pointer.reset()
         self._set_notice(f"已读档 · 第 {snapshot.wave} 波")
+
+    # -- pointer buttons ---------------------------------------------------
+
+    def _active_buttons(self):
+        return active_buttons(
+            self.session.snapshot,
+            settings_open=self.settings_open,
+            quit_confirm_open=self.quit_confirm_open,
+        )
+
+    def _handle_pointer_action(self, action: ButtonAction) -> None:
+        """Apply the app-owned part of a click; core edges stay queued."""
+        phase = self.session.snapshot.phase
+        if action is ButtonAction.OPEN_SETTINGS:
+            if phase in (Phase.TITLE, Phase.PAUSED):
+                self.settings_open = True
+                self.settings_index = 0
+        elif action is ButtonAction.TOGGLE_MUTE:
+            if phase in (Phase.TITLE, Phase.PAUSED):
+                self.audio.toggle_mute()
+        elif action is ButtonAction.EXIT_APP:
+            if phase is Phase.TITLE:
+                self._running = False
+            else:
+                self._request_quit()
+        elif action is ButtonAction.QUIT_APP_CANCEL:
+            self.quit_confirm_open = False
+        elif action is ButtonAction.QUIT_APP_ACCEPT:
+            self._running = False
+        elif action is ButtonAction.SETTINGS_FULLSCREEN:
+            self._activate_settings_row(0)
+        elif action is ButtonAction.SETTINGS_ESC_PAUSE:
+            self._activate_settings_row(1)
+        elif action is ButtonAction.SETTINGS_BACK:
+            self._activate_settings_row(2)
+
+    def _handle_pointer_event(self, event: pygame.event.Event) -> None:
+        action = self.pointer.handle_event(event, self._active_buttons())
+        if action is not None:
+            self._handle_pointer_action(action)
 
     # -- quit confirmation -------------------------------------------------
 
@@ -156,8 +205,9 @@ class GameApp:
         if phase in (Phase.PLAYING, Phase.INTERMISSION):
             result = self.session.step(InputFrame(pause_pressed=True))
             self.audio.play_events(result.events)
-            self.keyboard = KeyboardInput(esc_pauses=self.esc_pauses)
         self.settings_open = False
+        self.keyboard = KeyboardInput(esc_pauses=self.esc_pauses)
+        self.pointer.reset()
         self.quit_confirm_open = True
         self.quit_confirm_highlight = 0
         return False
@@ -183,6 +233,9 @@ class GameApp:
                 continue
             if event.type == pygame.WINDOWFOCUSGAINED:
                 _quiet_ime()
+            if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+                self._handle_pointer_event(event)
+                continue
             if event.type == pygame.KEYDOWN:
                 if self.quit_confirm_open:
                     self._handle_quit_confirm_key(event.key)
@@ -227,7 +280,10 @@ class GameApp:
             if self._accumulator < 0.0:
                 self._accumulator = 0.0
             if first_step:
-                frame = self.keyboard.consume_frame(held)
+                frame = combine_input_frames(
+                    self.keyboard.consume_frame(held),
+                    self.pointer.consume_frame(),
+                )
                 first_step = False
             else:
                 frame = self.keyboard.held_frame(held)
@@ -259,6 +315,7 @@ class GameApp:
             settings=settings,
             quit_confirm=quit_confirm,
             notice=notice,
+            hovered=self.pointer.hovered_action,
         )
         pygame.display.flip()
 

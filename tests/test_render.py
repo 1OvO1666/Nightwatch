@@ -41,6 +41,7 @@ from nightwatch.render import (
     HEALTH_BAR_LOW,
     _catalogue_failure_text,
 )
+from nightwatch.ui import ButtonAction
 
 
 def frame_bytes(surface: pygame.Surface) -> bytes:
@@ -850,3 +851,21 @@ def test_renderer_draws_the_hex_choice_and_exit_confirm_overlays() -> None:
     quit_frame = frame_bytes(surface)
     renderer.draw(paused, quit_confirm=QuitConfirmView(highlight=1))
     assert frame_bytes(surface) != quit_frame
+
+
+def test_renderer_shows_button_hover_without_changing_the_snapshot() -> None:
+    snapshot = GameSession().snapshot
+    surface = pygame.Surface(WINDOW_SIZE)
+    renderer = Renderer(surface)
+
+    renderer.draw(snapshot)
+    plain = frame_bytes(surface)
+
+    renderer.draw(snapshot, hovered=ButtonAction.START_GAME)
+    hovered = frame_bytes(surface)
+    assert hovered != plain
+    assert snapshot == GameSession().snapshot
+
+    # An action that is not visible on the title screen is ignored.
+    renderer.draw(snapshot, hovered=ButtonAction.PAUSE)
+    assert frame_bytes(surface) == plain

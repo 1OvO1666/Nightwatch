@@ -172,7 +172,7 @@ def test_kills_open_a_shared_choice_that_freezes_the_simulation() -> None:
     assert moved.snapshot.hex_choice.highlight == 1
 
     offer = moved.snapshot.hex_choice.offers[1]
-    chosen = session.step(InputFrame(confirm_pressed=True))
+    chosen = session.step(InputFrame(hex_confirm_pressed=True))
     assert chosen.snapshot.hex_choice is None
     assert chosen.snapshot.hex_level(offer.kind) == offer.level
     assert HexChosen(offer.kind, offer.level) in chosen.events
@@ -181,19 +181,57 @@ def test_kills_open_a_shared_choice_that_freezes_the_simulation() -> None:
     assert resumed.snapshot.tick == tick + 1
 
 
-def test_either_players_attack_key_confirms_the_hex_choice() -> None:
-    for field in ("guard", "engineer"):
+def test_attack_keys_and_generic_confirm_do_not_choose_a_hex() -> None:
+    frames = (
+        InputFrame(confirm_pressed=True),
+        InputFrame(guard=PlayerInput(attack_pressed=True)),
+        InputFrame(engineer=PlayerInput(attack_pressed=True)),
+        InputFrame(
+            guard=PlayerInput(attack_held=True),
+            engineer=PlayerInput(attack_held=True),
+        ),
+    )
+    for ignored in frames:
         session = prepared_session(
             hex_choice=HexChoiceSnapshot(
-                offers=(HexOfferSnapshot(HexKind.POWER, 2),),
+                offers=(
+                    HexOfferSnapshot(HexKind.POWER, 2),
+                    HexOfferSnapshot(HexKind.LUCK, 1),
+                ),
                 highlight=0,
             )
         )
-        result = session.step(
-            InputFrame(**{field: PlayerInput(attack_pressed=True)})
+        result = session.step(ignored)
+        assert result.snapshot.hex_choice is not None
+        assert result.snapshot.hex_level(HexKind.POWER) == 0
+        assert result.snapshot.hex_level(HexKind.LUCK) == 0
+
+    # The dedicated F-key / confirm-button edge is the only confirmation path.
+    chosen = session.step(InputFrame(hex_confirm_pressed=True))
+    assert chosen.snapshot.hex_choice is None
+    assert chosen.snapshot.hex_level(HexKind.POWER) == 2
+
+
+def test_an_explicit_card_selection_only_moves_the_highlight() -> None:
+    session = prepared_session(
+        hex_choice=HexChoiceSnapshot(
+            offers=(
+                HexOfferSnapshot(HexKind.POWER, 1),
+                HexOfferSnapshot(HexKind.HASTE, 2),
+                HexOfferSnapshot(HexKind.LUCK, 3),
+            ),
+            highlight=0,
         )
-        assert result.snapshot.hex_level(HexKind.POWER) == 2
-        assert result.snapshot.hex_choice is None
+    )
+
+    selected = session.step(InputFrame(hex_select=2))
+    assert selected.snapshot.hex_choice is not None
+    assert selected.snapshot.hex_choice.highlight == 2
+    assert selected.snapshot.hex_level(HexKind.LUCK) == 0
+
+    chosen = session.step(InputFrame(hex_confirm_pressed=True))
+    assert chosen.snapshot.hex_choice is None
+    assert chosen.snapshot.hex_level(HexKind.LUCK) == 3
 
 
 def test_skipping_a_choice_keeps_levels_and_does_not_retrigger_immediately() -> None:
@@ -462,7 +500,7 @@ def test_choosing_vitality_raises_both_players_health_and_keeps_downed_zero() ->
         highlight=0,
     )
     session = prepared_session(hex_choice=choice)
-    result = session.step(InputFrame(confirm_pressed=True))
+    result = session.step(InputFrame(hex_confirm_pressed=True))
     assert result.snapshot.guard.max_health == 220
     assert result.snapshot.guard.health == 220
     assert result.snapshot.engineer.max_health == 150
@@ -486,7 +524,7 @@ def test_choosing_vitality_raises_both_players_health_and_keeps_downed_zero() ->
             ),
         )
     )
-    result = downed.step(InputFrame(confirm_pressed=True))
+    result = downed.step(InputFrame(hex_confirm_pressed=True))
     assert result.snapshot.guard.max_health == 220
     assert result.snapshot.guard.health == 0
     assert result.snapshot.guard.downed is True

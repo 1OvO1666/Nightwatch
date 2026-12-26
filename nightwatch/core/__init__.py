@@ -54,7 +54,7 @@ from .data import (
     WeaponKind,
 )
 from .geometry import Vec2
-from .input import InputFrame, PlayerInput
+from .input import InputFrame, PlayerInput, combine_input_frames
 from .session import GameSession, StepResult
 from .snapshot import (
     CatalogueFailure,
@@ -164,4 +164,5 @@ __all__ = [
     "Vec2",
     "WeaponKind",
     "WaveStarted",
+    "combine_input_frames",
 ]
